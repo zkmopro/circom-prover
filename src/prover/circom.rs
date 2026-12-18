@@ -189,9 +189,10 @@ impl Proof {
         (self.a.as_tuple(), self.b.as_tuple(), self.c.as_tuple())
     }
 
-    /// `None` if the curve label differs or any point fails the checks in `G1::checked`.
+    /// `None` if the protocol is not groth16, the curve label differs, or any point fails the
+    /// checks in `G1::checked`.
     pub(crate) fn try_to_bn254(&self) -> Option<ark_groth16::Proof<Bn254>> {
-        if self.curve != CURVE_BN254 {
+        if self.protocol != PROTOCOL_GROTH16 || self.curve != CURVE_BN254 {
             return None;
         }
         Some(ark_groth16::Proof {
@@ -201,9 +202,10 @@ impl Proof {
         })
     }
 
-    /// `None` if the curve label differs or any point fails the checks in `G1::checked`.
+    /// `None` if the protocol is not groth16, the curve label differs, or any point fails the
+    /// checks in `G1::checked`.
     pub(crate) fn try_to_bls12_381(&self) -> Option<ark_groth16::Proof<Bls12_381>> {
-        if self.curve != CURVE_BLS12_381 {
+        if self.protocol != PROTOCOL_GROTH16 || self.curve != CURVE_BLS12_381 {
             return None;
         }
         Some(ark_groth16::Proof {

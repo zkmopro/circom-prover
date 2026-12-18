@@ -251,6 +251,9 @@ mod tests {
             case("coordinate + q", &|p| p.proof.a.x += &q);
             case("off curve", &|p| p.proof.a.y += 1u32);
             case("non-canonical z", &|p| p.proof.a.z += 1u32);
+            case("protocol plonk", &|p| {
+                p.proof.protocol = "plonk".to_string()
+            });
             if bls {
                 case("g1 outside subgroup", &|p| {
                     let pt = non_subgroup::<ark_bls12_381::g1::Config>(ark_bls12_381::Fq::from);
