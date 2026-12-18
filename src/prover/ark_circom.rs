@@ -1,6 +1,8 @@
 mod zkey;
 use ark_ec::pairing::Pairing;
-pub use zkey::{read_proving_key, read_zkey, FieldSerialization, ZkeyHeaderReader};
+pub use zkey::{
+    read_proving_key, read_zkey, zkey_curve, Curve, FieldSerialization, ZkeyHeaderReader,
+};
 
 mod qap;
 pub use qap::CircomReduction;
