@@ -58,3 +58,40 @@ jobs:
             - uses: Swatinem/rust-cache@v2
             # The empty value overrides .cargo/config.toml, because test witnesses need test-vectors and the package leaves them out.
             - run: CIRCOM_PROVER_TEST_WITNESS= cargo publish --dry-run --locked
+
+    features:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                features:
+                    - rustwitness,arkworks
+                    - witnesscalc,arkworks
+                    - circom-witnesscalc,arkworks
+                    - rapidsnark,witnesscalc
+        steps:
+            - uses: actions/checkout@v6
+            - name: Install system dependencies
+              run: sudo apt-get update && sudo apt-get install -y build-essential cmake m4 nasm protobuf-compiler
+            - uses: Swatinem/rust-cache@v2
+            - run: CIRCOM_PROVER_TEST_WITNESS= cargo check --locked --no-default-features --features ${{ matrix.features }}
+
+    snarkjs:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v6
+            - name: Install system dependencies
+              run: sudo apt-get update && sudo apt-get install -y build-essential cmake m4 nasm protobuf-compiler
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+            - uses: Swatinem/rust-cache@v2
+            - name: Install snarkjs
+              run: |
+                  mkdir -p "$RUNNER_TEMP/zk"
+                  cd "$RUNNER_TEMP/zk"
+                  npm install --ignore-scripts --no-audit --no-fund snarkjs@0.8.1 circomlib@2.0.5
+            - name: Export proofs
+              run: SNARKJS_PROOF_DIR=$RUNNER_TEMP/proofs cargo test --locked --features beta export_proofs_for_snarkjs -- --ignored
+            - name: Verify proofs with snarkjs
+              run: NODE_MODULES=$RUNNER_TEMP/zk/node_modules test-vectors/verify_with_snarkjs.sh $RUNNER_TEMP/proofs
