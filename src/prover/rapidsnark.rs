@@ -71,11 +71,7 @@ pub fn verify_circom_proof(zkey_path: String, proof: CircomProof) -> Result<bool
             proof.pub_inputs.0.len()
         );
     }
-    let points_valid = match curve {
-        Curve::Bn254 => proof.proof.try_to_bn254().is_some(),
-        Curve::Bls12_381 => proof.proof.try_to_bls12_381().is_some(),
-    };
-    if !points_valid || proof.pub_inputs.0.iter().any(|i| *i >= r) {
+    if !proof_and_inputs_valid(curve, &proof.proof, &proof.pub_inputs.0, &r) {
         return Ok(false);
     }
     let inputs: Vec<String> = proof.pub_inputs.into();
@@ -86,15 +82,33 @@ pub fn verify_circom_proof(zkey_path: String, proof: CircomProof) -> Result<bool
     )
 }
 
+/// Rejects invalid points and unreduced inputs before rapidsnark, since verifiers older than v0.1.0 accept them.
+fn proof_and_inputs_valid(
+    curve: Curve,
+    proof: &super::circom::Proof,
+    pub_inputs: &[BigUint],
+    r: &BigUint,
+) -> bool {
+    let points_valid = match curve {
+        Curve::Bn254 => proof.try_to_bn254().is_some(),
+        Curve::Bls12_381 => proof.try_to_bls12_381().is_some(),
+    };
+    points_valid && pub_inputs.iter().all(|i| i < r)
+}
+
 /// Builds the snarkjs verification key without `vk_alphabeta_12`, which rapidsnark does not read.
 fn vkey_json<E: Pairing + FieldSerialization>(zkey_path: &str, curve: &str) -> Result<Value> {
     let mut reader = std::io::BufReader::new(std::fs::File::open(zkey_path)?);
     let vk = read_proving_key::<_, E>(&mut reader)?.vk;
     let ic: Vec<Value> = vk.gamma_abc_g1.iter().map(g1_json).collect();
+    let n_public = ic
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| anyhow!("zkey has an empty IC"))?;
     Ok(json!({
         "protocol": PROTOCOL_GROTH16,
         "curve": curve,
-        "nPublic": ic.len() - 1,
+        "nPublic": n_public,
         "vk_alpha_1": g1_json(&vk.alpha_g1),
         "vk_beta_2": g2_json(&vk.beta_g2),
         "vk_gamma_2": g2_json(&vk.gamma_g2),
@@ -198,8 +212,11 @@ mod tests {
                 Curve::Bls12_381 => vkey_json::<Bls12_381>(&zkey(name), CURVE_BLS12_381),
             }
             .unwrap();
-            for (key, value) in actual.as_object().unwrap() {
-                assert_eq!(value, &expected[key], "{name}: {key}");
+            assert!(actual.get("vk_alphabeta_12").is_none(), "{name}");
+            for (key, value) in expected.as_object().unwrap() {
+                if key != "vk_alphabeta_12" {
+                    assert_eq!(&actual[key], value, "{name}: {key}");
+                }
             }
         }
     }
@@ -212,12 +229,17 @@ mod tests {
     }
 
     #[test]
-    fn invalid_input_returns_false() {
+    fn invalid_input_is_rejected() {
         for name in ["multiplier2", "multiplier2_bls"] {
             let bls = name.ends_with("bls");
+            let curve = zkey_curve(&zkey(name)).unwrap();
             let mut header = ZkeyHeaderReader::new(&zkey(name));
             header.try_read().unwrap();
             let (q, r) = (header.q.clone(), header.r.clone());
+            let check =
+                |p: &CircomProof| proof_and_inputs_valid(curve, &p.proof, &p.pub_inputs.0, &r);
+
+            assert!(check(&snarkjs_proof(name)), "{name}: valid");
 
             let mut cases: Vec<(&str, CircomProof)> = Vec::new();
             let mut case = |label, edit: &dyn Fn(&mut CircomProof)| {
@@ -249,6 +271,7 @@ mod tests {
                 });
             }
             for (label, proof) in cases {
+                assert!(!check(&proof), "{name}: {label}");
                 assert!(!verify(name, proof).unwrap(), "{name}: {label}");
             }
         }
