@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "circom-prover"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "ark-bls12-381",
@@ -584,6 +584,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "once_cell",
+ "paste",
  "rand 0.8.5",
  "rayon",
  "rust-rapidsnark",
@@ -1057,9 +1058,9 @@ dependencies = [
 
 [[package]]
 name = "keccak"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecc2af9a1119c51f12a14607e783cb977bde58bc069ff0c3da1095e635d70654"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
 dependencies = [
  "cpufeatures 0.2.17",
 ]
@@ -1325,9 +1326,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.16"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b3cff922bd51709b605d9ead9aa71031d81447142d828eb4a6eba76fe619f9b"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "portable-atomic"
@@ -1667,9 +1668,9 @@ checksum = "48fd7bd8a6377e15ad9d42a8ec25371b94ddc67abe7c8b9127bec79bebaaae18"
 
 [[package]]
 name = "rust-rapidsnark"
-version = "0.1.4"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "355c2f67dcea0b10be06f7acf90fdf7fabcc57e65afa53c931ade15b9b426449"
+checksum = "69d16ff3141aefc45b85a5cbd563266ee5736ad32d871b96d3a3840216d904ff"
 dependencies = [
  "anyhow",
  "cc",
