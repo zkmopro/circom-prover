@@ -56,7 +56,7 @@ rust-witness = "0.1"
 In build.rs, add the following code to compile the witness generator wasm sources (<circuit name>.wasm) into a native library and link to it:
 
 ```rust
-rust_witness::transpile::transpile_wasm("../path to directory containing your wasm sources");
+rust_witness::transpile::transpile_wasm("../path to directory containing your wasm sources".to_string());
 // e.g. rust_witness::transpile::transpile_wasm("./test-vectors".to_string());
 // The directory should contain the following files:
 // - <circuit name>.wasm
@@ -113,7 +113,7 @@ Setup features flags
 
 ```toml
 [dependencies]
-circom-prover = { version = "0.1", default-features = false, features = ["witnesscalc"] }
+circom-prover = { version = "0.1", default-features = false, features = ["witnesscalc", "arkworks"] }
 witnesscalc-adapter = "0.1"
 
 [build-dependencies]
@@ -171,8 +171,10 @@ Setup features flags
 
 ```toml
 [dependencies]
-circom-prover = { version = "0.1", default-features = false, features = ["circom-witnesscalc"] }
+circom-prover = { version = "0.1", default-features = false, features = ["circom-witnesscalc", "arkworks"] }
 ```
+
+A fresh dependency resolve with `circom-witnesscalc` pulls `ruint` 1.18 or newer, which needs Rust 1.90. Use a newer Rust, or pin it with `cargo update -p ruint --precise 1.17.2`.
 
 Install dependencies:
 
@@ -185,9 +187,8 @@ sudo apt install protobuf-compiler
 Usage
 
 ```rust
-// import graph path
-const GRAPH_PATH: &str = "./test-vectors/circom/multiplier2.bin";
-circom_prover::graph!(multiplier2, &GRAPH_PATH);
+// The path must be a string literal, relative to the file that calls the macro.
+circom_prover::graph!(multiplier2, "../test-vectors/multiplier2.bin");
 
 let result = CircomProver::prove(
     ProofLib::Arkworks,
@@ -201,10 +202,12 @@ let result = CircomProver::prove(
 
 ```toml
 [dependencies]
-circom-prover = { version = "0.1", default-features = false, features = ["rapidsnark"] }
+circom-prover = { version = "0.1", default-features = false, features = ["rapidsnark", "witnesscalc"] }
+witnesscalc-adapter = "0.1"
 
 [build-dependencies]
-circom-prover = { version = "0.1", default-features = false, features = ["rapidsnark"] }
+circom-prover = { version = "0.1", default-features = false, features = ["rapidsnark", "witnesscalc"] }
+witnesscalc-adapter = "0.1"
 ```
 
 ```rust
@@ -250,8 +253,7 @@ let valid = CircomProver::verify(
 
 To use the `BLS12-381` curve, simply generate a `.wasm` with [`circom`](https://docs.circom.io/getting-started/installation/) and generate a `.zkey` file with [`snarkjs`](https://github.com/iden3/snarkjs) using the bls12-381 curve option. Then, provide this .zkey and your input to the prover to produce a BLS12-381 proof. Usage is identical to [proof generation](#proof-generation-1), with only the witness function and zkey path differing.
 
-> [!NOTE]  
-> This feature is currently only supported when using the default configuration, which includes `rust-witness` and `arkworks`.
+`BLS12-381` works with both the Arkworks and Rapidsnark proof libraries. The curve is read from the zkey.
 
 ## Community
 

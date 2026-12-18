@@ -152,7 +152,7 @@ fn snarkjs_domain<F: PrimeField>(size: usize) -> Option<Radix2EvaluationDomain<F
     Some(domain)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "arkworks"))]
 mod tests {
     use super::*;
     use crate::prover::ark_circom::read_zkey;
@@ -208,6 +208,18 @@ mod tests {
                 Some(snarkjs_root::<F>(k)),
                 F::get_root_of_unity(1u64 << k),
                 "order 2^{k}"
+            );
+        }
+    }
+
+    #[test]
+    fn bn254_coset_shift_equals_arkworks() {
+        type F = ark_bn254::Fr;
+        for k in 0..F::TWO_ADICITY {
+            assert_eq!(
+                Some(snarkjs_coset_shift::<F>(k)),
+                F::get_root_of_unity(1u64 << (k + 1)),
+                "k = {k}"
             );
         }
     }

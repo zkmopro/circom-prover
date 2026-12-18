@@ -22,7 +22,7 @@ pub enum WitnessFn {
 #[cfg(feature = "circom-witnesscalc")]
 macro_rules! graph {
     ($name:ident, $path:expr) => {
-        $crate::paste::paste! {
+        $crate::__macro_deps::paste::paste! {
             static [<$name:upper _GRAPH_DATA>]: &[u8] = include_bytes!($path);
 
             pub fn [<$name _witness>](json_input: &str) -> Result<Vec<u8>, $crate::__macro_deps::anyhow::Error> {
@@ -33,47 +33,83 @@ macro_rules! graph {
     };
 }
 
-#[allow(unused_variables)]
-pub fn generate_witness(witness_fn: WitnessFn, json_input_str: String) -> JoinHandle<Vec<BigUint>> {
-    #[cfg(feature = "rustwitness")]
-    let witness_map = json_to_hashmap(json_input_str.as_str()).unwrap();
+fn check_backend(witness_fn: WitnessFn) -> anyhow::Result<()> {
+    match witness_fn {
+        #[cfg(feature = "witnesscalc")]
+        WitnessFn::WitnessCalc(_) => Ok(()),
+        #[cfg(feature = "rustwitness")]
+        WitnessFn::RustWitness(_) => Ok(()),
+        #[cfg(feature = "circom-witnesscalc")]
+        WitnessFn::CircomWitnessCalc(_) => Ok(()),
+        #[allow(unreachable_patterns)]
+        _ => anyhow::bail!("witness backend is not enabled"),
+    }
+}
 
-    std::thread::spawn(move || {
-        let witness: Vec<BigInt> = match witness_fn {
-            #[cfg(feature = "witnesscalc")]
-            WitnessFn::WitnessCalc(wit_fn) => {
-                let witness = wit_fn(json_input_str.as_str()).unwrap();
-                parse_witness_to_bigints(&witness).unwrap()
-            }
-            #[cfg(feature = "rustwitness")]
-            WitnessFn::RustWitness(wit_fn) => {
-                let bigint_inputs = witness_map
-                    .into_iter()
-                    .map(|(k, v)| {
-                        (
-                            k,
-                            v.into_iter()
-                                .map(|i| BigInt::from_str(&i).unwrap())
-                                .collect(),
-                        )
-                    })
-                    .collect();
-                wit_fn(bigint_inputs)
-            }
-            #[cfg(feature = "circom-witnesscalc")]
-            WitnessFn::CircomWitnessCalc(wit_fn) => {
-                let witness = wit_fn(json_input_str.as_str()).unwrap();
-                parse_witness_to_bigints(&witness).unwrap()
-            }
-            #[allow(unreachable_patterns)]
-            _ => panic!("Unsupported witness function"),
-        };
-        #[allow(unreachable_code)]
-        witness
-            .into_iter()
-            .map(|w| w.to_biguint().unwrap())
-            .collect::<Vec<_>>()
-    })
+#[allow(unused_variables)]
+fn compute_witness(witness_fn: WitnessFn, json_input_str: &str) -> anyhow::Result<Vec<BigUint>> {
+    let witness: Vec<BigInt> = match witness_fn {
+        #[cfg(feature = "witnesscalc")]
+        WitnessFn::WitnessCalc(wit_fn) => parse_witness_to_bigints(&wit_fn(json_input_str)?)?,
+        #[cfg(feature = "rustwitness")]
+        WitnessFn::RustWitness(wit_fn) => wit_fn(parse_rust_witness_inputs(json_input_str)?),
+        #[cfg(feature = "circom-witnesscalc")]
+        WitnessFn::CircomWitnessCalc(wit_fn) => parse_witness_to_bigints(&wit_fn(json_input_str)?)?,
+        #[allow(unreachable_patterns)]
+        _ => anyhow::bail!("witness backend is not enabled"),
+    };
+    witness
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| {
+            w.to_biguint()
+                .ok_or_else(|| anyhow::anyhow!("witness value {i} is negative"))
+        })
+        .collect()
+}
+
+#[cfg(feature = "rustwitness")]
+fn parse_rust_witness_inputs(json_str: &str) -> anyhow::Result<HashMap<String, Vec<BigInt>>> {
+    let serde_json::Value::Object(map) = serde_json::from_str(json_str)? else {
+        anyhow::bail!("inputs must be a JSON object");
+    };
+    map.into_iter()
+        .map(|(key, val)| {
+            let serde_json::Value::Array(items) = val else {
+                anyhow::bail!("input {key:?} must be an array of strings");
+            };
+            let ints = items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("input {key:?}[{i}] is not a string"))?;
+                    BigInt::from_str(s)
+                        .map_err(|_| anyhow::anyhow!("input {key:?}[{i}] is not a decimal integer"))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            Ok((key, ints))
+        })
+        .collect()
+}
+
+/// Starts the witness calculation on a thread. Fails up front if the backend is disabled.
+pub(crate) fn spawn_witness(
+    witness_fn: WitnessFn,
+    json_input_str: String,
+) -> anyhow::Result<JoinHandle<anyhow::Result<Vec<BigUint>>>> {
+    check_backend(witness_fn)?;
+    Ok(std::thread::spawn(move || {
+        compute_witness(witness_fn, &json_input_str)
+    }))
+}
+
+/// Panics on a disabled backend, bad inputs or a failed calculation; `CircomProver::prove`
+/// reports those as errors instead.
+pub fn generate_witness(witness_fn: WitnessFn, json_input_str: String) -> JoinHandle<Vec<BigUint>> {
+    check_backend(witness_fn).unwrap();
+    std::thread::spawn(move || compute_witness(witness_fn, &json_input_str).unwrap())
 }
 
 #[cfg(feature = "rustwitness")]

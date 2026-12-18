@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use circom::Proof;
 use num::BigUint;
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,26 @@ pub fn prove(
         #[cfg(feature = "rapidsnark")]
         ProofLib::Rapidsnark => rapidsnark::generate_circom_proof(zkey_path, witnesses),
         #[allow(unreachable_patterns)]
-        _ => panic!("Unsupported proof library"),
+        _ => Err(anyhow!("proof library {lib:?} is not enabled")),
+    }
+}
+
+/// Like [`prove`], but takes the witness as a closure that runs once the zkey has been read.
+pub(crate) fn prove_with(
+    lib: ProofLib,
+    zkey_path: &str,
+    witness: impl FnOnce() -> Result<Vec<BigUint>>,
+) -> Result<CircomProof> {
+    match lib {
+        #[cfg(feature = "arkworks")]
+        ProofLib::Arkworks => arkworks::prove_with(zkey_path, witness),
+        #[cfg(feature = "rapidsnark")]
+        ProofLib::Rapidsnark => rapidsnark::prove_with(zkey_path, witness),
+        #[allow(unreachable_patterns)]
+        _ => {
+            let _ = (zkey_path, witness);
+            Err(anyhow!("proof library {lib:?} is not enabled"))
+        }
     }
 }
 
@@ -88,7 +107,22 @@ pub fn verify(lib: ProofLib, zkey_path: String, proof: CircomProof) -> Result<bo
         #[cfg(feature = "rapidsnark")]
         ProofLib::Rapidsnark => rapidsnark::verify_circom_proof(zkey_path, proof),
         #[allow(unreachable_patterns)]
-        _ => panic!("Unsupported proof library"),
+        _ => Err(anyhow!("proof library {lib:?} is not enabled")),
+    }
+}
+
+impl PublicInputs {
+    /// Parses decimal strings, returning an error instead of panicking on bad input.
+    pub fn parse_decimal(inputs: &[String]) -> Result<Self> {
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                BigUint::from_str(s)
+                    .map_err(|_| anyhow!("public input {i} is not a decimal integer"))
+            })
+            .collect::<Result<_>>()
+            .map(PublicInputs)
     }
 }
 

@@ -13,7 +13,9 @@ use ark_ff::{BigInteger, Field, PrimeField};
 use num::BigUint;
 use num_traits::{One, Zero};
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "rapidsnark", test))]
 use serde_json::{json, Value};
+#[cfg(any(feature = "rapidsnark", test))]
 use std::str::FromStr;
 
 pub const PROTOCOL_GROTH16: &str = "groth16";
@@ -211,7 +213,8 @@ impl Proof {
         })
     }
 
-    pub fn from_snarkjs_json(json: &str) -> anyhow::Result<Self> {
+    #[cfg(any(feature = "rapidsnark", test))]
+    pub(crate) fn from_snarkjs_json(json: &str) -> anyhow::Result<Self> {
         let v: Value = serde_json::from_str(json)?;
         let dec = |s: &Value| -> anyhow::Result<BigUint> {
             let s = s
@@ -258,7 +261,8 @@ impl Proof {
         })
     }
 
-    pub fn to_snarkjs_json(&self) -> String {
+    #[cfg(any(feature = "rapidsnark", test))]
+    pub(crate) fn to_snarkjs_json(&self) -> String {
         let s = |n: &BigUint| Value::String(n.to_string());
         let g1 = |p: &G1| json!([s(&p.x), s(&p.y), s(&p.z)]);
         let pair = |p: &[BigUint; 2]| json!([s(&p[0]), s(&p[1])]);

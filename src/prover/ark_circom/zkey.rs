@@ -443,12 +443,12 @@ pub struct ZkeyHeaderReader {
 
 /// Scalar field of a zkey, identified by the r in its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Curve {
+pub(crate) enum Curve {
     Bn254,
     Bls12_381,
 }
 
-pub fn zkey_curve(path: &str) -> anyhow::Result<Curve> {
+pub(crate) fn zkey_curve(path: &str) -> anyhow::Result<Curve> {
     let mut reader = ZkeyHeaderReader::new(path);
     reader.try_read()?;
     if reader.r == BigUint::from(ark_bn254::Fr::MODULUS) {
@@ -482,7 +482,7 @@ impl ZkeyHeaderReader {
         self.try_read().expect("failed to read zkey header")
     }
 
-    pub fn try_read(&mut self) -> anyhow::Result<()> {
+    pub(crate) fn try_read(&mut self) -> anyhow::Result<()> {
         // Covers the two header sections of both supported curves.
         let mut data = Vec::new();
         File::open(&self.zkey_path)?
