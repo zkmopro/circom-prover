@@ -90,7 +90,7 @@ jobs:
               run: |
                   mkdir -p "$RUNNER_TEMP/zk"
                   cd "$RUNNER_TEMP/zk"
-                  npm install --ignore-scripts --no-audit --no-fund snarkjs@0.8.1 circomlib@2.0.5
+                  npm install --ignore-scripts --no-audit --no-fund snarkjs@0.8.1
             - name: Export proofs
               run: SNARKJS_PROOF_DIR=$RUNNER_TEMP/proofs cargo test --locked --features beta export_proofs_for_snarkjs -- --ignored
             - name: Verify proofs with snarkjs
