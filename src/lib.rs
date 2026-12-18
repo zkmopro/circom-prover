@@ -276,6 +276,19 @@ mod tests {
             assert!(prove_rust_witness(r#"{"a":["x"],"b":["2"]}"#).is_err());
         }
 
+        #[test]
+        fn errors_do_not_leak_input_values() {
+            for input in [
+                r#"{"a":["987654321notanumber"],"b":["2"]}"#,
+                r#"{"a":[987654321],"b":["2"]}"#,
+            ] {
+                let err = format!("{:#}", prove_rust_witness(input).unwrap_err());
+                assert!(!err.contains("987654321"), "{err}");
+            }
+            let err = PublicInputs::parse_decimal(&["987654321x".to_string()]).unwrap_err();
+            assert!(!format!("{err:#}").contains("987654321"));
+        }
+
         #[cfg(not(feature = "circom-witnesscalc"))]
         #[test]
         fn disabled_witness_backend_is_an_error() {

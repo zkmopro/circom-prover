@@ -116,7 +116,11 @@ impl PublicInputs {
     pub fn parse_decimal(inputs: &[String]) -> Result<Self> {
         inputs
             .iter()
-            .map(|s| BigUint::from_str(s).map_err(|e| anyhow!("invalid public input {s:?}: {e}")))
+            .enumerate()
+            .map(|(i, s)| {
+                BigUint::from_str(s)
+                    .map_err(|_| anyhow!("public input {i} is not a decimal integer"))
+            })
             .collect::<Result<_>>()
             .map(PublicInputs)
     }

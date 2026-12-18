@@ -60,9 +60,10 @@ fn compute_witness(witness_fn: WitnessFn, json_input_str: &str) -> anyhow::Resul
     };
     witness
         .into_iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(i, w)| {
             w.to_biguint()
-                .ok_or_else(|| anyhow::anyhow!("negative witness value {w}"))
+                .ok_or_else(|| anyhow::anyhow!("witness value {i} is negative"))
         })
         .collect()
 }
@@ -79,12 +80,13 @@ fn parse_rust_witness_inputs(json_str: &str) -> anyhow::Result<HashMap<String, V
             };
             let ints = items
                 .iter()
-                .map(|item| {
+                .enumerate()
+                .map(|(i, item)| {
                     let s = item
                         .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("input {key:?} must hold only strings"))?;
+                        .ok_or_else(|| anyhow::anyhow!("input {key:?}[{i}] is not a string"))?;
                     BigInt::from_str(s)
-                        .map_err(|e| anyhow::anyhow!("input {key:?} has invalid number {s:?}: {e}"))
+                        .map_err(|_| anyhow::anyhow!("input {key:?}[{i}] is not a decimal integer"))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
             Ok((key, ints))
