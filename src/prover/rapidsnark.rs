@@ -259,6 +259,10 @@ mod tests {
             case("protocol plonk", &|p| {
                 p.proof.protocol = "plonk".to_string()
             });
+            case("protocol empty", &|p| p.proof.protocol = String::new());
+            case("protocol Groth16", &|p| {
+                p.proof.protocol = "Groth16".to_string()
+            });
             if bls {
                 case("g1 outside subgroup", &|p| {
                     let pt = non_subgroup::<ark_bls12_381::g1::Config>(ark_bls12_381::Fq::from);

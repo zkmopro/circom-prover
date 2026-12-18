@@ -189,12 +189,8 @@ impl Proof {
         (self.a.as_tuple(), self.b.as_tuple(), self.c.as_tuple())
     }
 
-    /// `None` if the protocol is not groth16, the curve label differs, or any point fails the
-    /// checks in `G1::checked`.
-    pub(crate) fn try_to_bn254(&self) -> Option<ark_groth16::Proof<Bn254>> {
-        if self.protocol != PROTOCOL_GROTH16 || self.curve != CURVE_BN254 {
-            return None;
-        }
+    /// `None` if any point fails the checks in `G1::checked`; ignores `protocol` and `curve`.
+    fn points_bn254(&self) -> Option<ark_groth16::Proof<Bn254>> {
         Some(ark_groth16::Proof {
             a: self.a.checked::<ark_bn254::g1::Config>()?,
             b: self.b.checked::<ark_bn254::g2::Config>()?,
@@ -202,17 +198,27 @@ impl Proof {
         })
     }
 
-    /// `None` if the protocol is not groth16, the curve label differs, or any point fails the
-    /// checks in `G1::checked`.
-    pub(crate) fn try_to_bls12_381(&self) -> Option<ark_groth16::Proof<Bls12_381>> {
-        if self.protocol != PROTOCOL_GROTH16 || self.curve != CURVE_BLS12_381 {
-            return None;
-        }
+    /// `None` if any point fails the checks in `G1::checked`; ignores `protocol` and `curve`.
+    fn points_bls12_381(&self) -> Option<ark_groth16::Proof<Bls12_381>> {
         Some(ark_groth16::Proof {
             a: self.a.checked::<ark_bls12_381::g1::Config>()?,
             b: self.b.checked::<ark_bls12_381::g2::Config>()?,
             c: self.c.checked::<ark_bls12_381::g1::Config>()?,
         })
+    }
+
+    /// Like `points_bn254`, but also `None` unless the labels are groth16 and bn128.
+    pub(crate) fn try_to_bn254(&self) -> Option<ark_groth16::Proof<Bn254>> {
+        (self.protocol == PROTOCOL_GROTH16 && self.curve == CURVE_BN254)
+            .then(|| self.points_bn254())
+            .flatten()
+    }
+
+    /// Like `points_bls12_381`, but also `None` unless the labels are groth16 and bls12381.
+    pub(crate) fn try_to_bls12_381(&self) -> Option<ark_groth16::Proof<Bls12_381>> {
+        (self.protocol == PROTOCOL_GROTH16 && self.curve == CURVE_BLS12_381)
+            .then(|| self.points_bls12_381())
+            .flatten()
     }
 
     #[cfg(any(feature = "rapidsnark", test))]
@@ -303,15 +309,19 @@ impl From<ark_groth16::Proof<Bls12_381>> for Proof {
     }
 }
 
+/// Ignores the `protocol` and `curve` labels. Panics if any point fails the checks in
+/// `G1::checked`.
 impl From<Proof> for ark_groth16::Proof<Bn254> {
     fn from(src: Proof) -> Self {
-        src.try_to_bn254().expect("invalid BN254 proof")
+        src.points_bn254().expect("invalid BN254 proof")
     }
 }
 
+/// Ignores the `protocol` and `curve` labels. Panics if any point fails the checks in
+/// `G1::checked`.
 impl From<Proof> for ark_groth16::Proof<Bls12_381> {
     fn from(src: Proof) -> Self {
-        src.try_to_bls12_381().expect("invalid BLS12-381 proof")
+        src.points_bls12_381().expect("invalid BLS12-381 proof")
     }
 }
 
@@ -553,6 +563,57 @@ mod tests {
                     assert!(proof.try_to_bls12_381().is_none(), "{name}");
                 }
             }
+        }
+
+        #[test]
+        fn from_ignores_labels() {
+            for name in ["multiplier2", "multiplier2_bls"] {
+                let bls = name.ends_with("_bls");
+                let text =
+                    std::fs::read_to_string(format!("./test-vectors/{name}.proof.json")).unwrap();
+                let good = Proof::from_snarkjs_json(&text).unwrap();
+                let other_curve = if bls { "bn128" } else { "bls12381" };
+                for (protocol, curve) in [
+                    ("", good.curve.as_str()),
+                    ("Groth16", good.curve.as_str()),
+                    ("groth16", other_curve),
+                ] {
+                    let case = format!("{name}: {protocol:?} {curve:?}");
+                    let p = Proof {
+                        protocol: protocol.to_string(),
+                        curve: curve.to_string(),
+                        ..good.clone()
+                    };
+                    if bls {
+                        assert!(p.try_to_bls12_381().is_none(), "{case}");
+                        let converted = ark_groth16::Proof::<ark_bls12_381::Bls12_381>::from(p);
+                        assert_eq!(Some(converted), good.try_to_bls12_381(), "{case}");
+                    } else {
+                        assert!(p.try_to_bn254().is_none(), "{case}");
+                        let converted = ark_groth16::Proof::<ark_bn254::Bn254>::from(p);
+                        assert_eq!(Some(converted), good.try_to_bn254(), "{case}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        #[should_panic(expected = "invalid BN254 proof")]
+        fn from_panics_on_invalid_bn254_point() {
+            let text = std::fs::read_to_string("./test-vectors/multiplier2.proof.json").unwrap();
+            let mut proof = Proof::from_snarkjs_json(&text).unwrap();
+            proof.a.y += 1u32;
+            let _ = ark_groth16::Proof::<ark_bn254::Bn254>::from(proof);
+        }
+
+        #[test]
+        #[should_panic(expected = "invalid BLS12-381 proof")]
+        fn from_panics_on_invalid_bls12_381_point() {
+            let text =
+                std::fs::read_to_string("./test-vectors/multiplier2_bls.proof.json").unwrap();
+            let mut proof = Proof::from_snarkjs_json(&text).unwrap();
+            proof.a.y += 1u32;
+            let _ = ark_groth16::Proof::<ark_bls12_381::Bls12_381>::from(proof);
         }
 
         #[test]

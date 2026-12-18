@@ -288,9 +288,15 @@ mod tests {
             p.proof.curve = if is_bls(name) { "bn128" } else { "bls12381" }.to_string();
             cases.push(("curve label mismatch", p));
 
-            let mut p = good.clone();
-            p.proof.protocol = "plonk".to_string();
-            cases.push(("protocol plonk", p));
+            for (case, protocol) in [
+                ("protocol plonk", "plonk"),
+                ("protocol empty", ""),
+                ("protocol Groth16", "Groth16"),
+            ] {
+                let mut p = good.clone();
+                p.proof.protocol = protocol.to_string();
+                cases.push((case, p));
+            }
 
             for (case, proof) in cases {
                 assert_rejected(name, case, proof);
