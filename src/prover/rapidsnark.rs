@@ -249,6 +249,11 @@ mod tests {
             };
             case("input + r", &|p| p.pub_inputs.0[0] += &r);
             case("coordinate + q", &|p| p.proof.a.x += &q);
+            case("input = r", &|p| p.pub_inputs.0[0] = r.clone());
+            case("coordinate = q", &|p| p.proof.a.x = q.clone());
+            case("curve label mismatch", &|p| {
+                p.proof.curve = if bls { CURVE_BN254 } else { CURVE_BLS12_381 }.to_string()
+            });
             case("off curve", &|p| p.proof.a.y += 1u32);
             case("non-canonical z", &|p| p.proof.a.z += 1u32);
             case("protocol plonk", &|p| {

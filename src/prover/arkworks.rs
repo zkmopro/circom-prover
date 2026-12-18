@@ -259,6 +259,14 @@ mod tests {
             cases.push(("coordinate + q", p));
 
             let mut p = good.clone();
+            p.pub_inputs.0[0] = scalar_modulus(name);
+            cases.push(("public input = r", p));
+
+            let mut p = good.clone();
+            p.proof.a.x = base_modulus(name);
+            cases.push(("coordinate = q", p));
+
+            let mut p = good.clone();
             p.proof.a.y += 1u32;
             cases.push(("off-curve point", p));
 
