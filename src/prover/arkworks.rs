@@ -259,6 +259,14 @@ mod tests {
             cases.push(("coordinate + q", p));
 
             let mut p = good.clone();
+            p.pub_inputs.0[0] = scalar_modulus(name);
+            cases.push(("public input = r", p));
+
+            let mut p = good.clone();
+            p.proof.a.x = base_modulus(name);
+            cases.push(("coordinate = q", p));
+
+            let mut p = good.clone();
             p.proof.a.y += 1u32;
             cases.push(("off-curve point", p));
 
@@ -279,6 +287,16 @@ mod tests {
             let mut p = good.clone();
             p.proof.curve = if is_bls(name) { "bn128" } else { "bls12381" }.to_string();
             cases.push(("curve label mismatch", p));
+
+            for (case, protocol) in [
+                ("protocol plonk", "plonk"),
+                ("protocol empty", ""),
+                ("protocol Groth16", "Groth16"),
+            ] {
+                let mut p = good.clone();
+                p.proof.protocol = protocol.to_string();
+                cases.push((case, p));
+            }
 
             for (case, proof) in cases {
                 assert_rejected(name, case, proof);

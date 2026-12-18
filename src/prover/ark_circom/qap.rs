@@ -1,9 +1,9 @@
 // Based on https://github.com/zkmopro/circom-compat/tree/wasm-delete
 
 use ark_ff::PrimeField;
-use ark_groth16::r1cs_to_qap::{evaluate_constraint, LibsnarkReduction, R1CSToQAP};
+use ark_groth16::r1cs_to_qap::{evaluate_constraint, R1CSToQAP};
 use ark_poly::{EvaluationDomain, Radix2EvaluationDomain};
-use ark_relations::r1cs::{ConstraintMatrices, ConstraintSystemRef, SynthesisError};
+use ark_relations::r1cs::{ConstraintMatrices, ConstraintSystemRef, Matrix, SynthesisError};
 use rayon::prelude::*;
 
 /// Witness map that matches snarkjs, which takes H as the odd coefficients of (AB-C) over a domain
@@ -12,12 +12,38 @@ use rayon::prelude::*;
 pub struct CircomReduction;
 
 impl R1CSToQAP for CircomReduction {
+    /// Same output as `LibsnarkReduction`, but over the snarkjs domain that the witness map uses.
     #[allow(clippy::type_complexity)]
     fn instance_map_with_evaluation<F: PrimeField, D: EvaluationDomain<F>>(
         cs: ConstraintSystemRef<F>,
         t: &F,
     ) -> Result<(Vec<F>, Vec<F>, Vec<F>, F, usize, usize), SynthesisError> {
-        LibsnarkReduction::instance_map_with_evaluation::<F, D>(cs, t)
+        let matrices = cs.to_matrices().ok_or(SynthesisError::MissingCS)?;
+        let num_constraints = cs.num_constraints();
+        let num_inputs = cs.num_instance_variables();
+        let domain = snarkjs_domain::<F>(num_constraints + num_inputs)
+            .ok_or(SynthesisError::PolynomialDegreeTooLarge)?;
+        let zt = domain.evaluate_vanishing_polynomial(*t);
+        let u = domain.evaluate_all_lagrange_coefficients(*t);
+
+        let qap_num_variables = (num_inputs - 1) + cs.num_witness_variables();
+        let combine = |matrix: &Matrix<F>| {
+            let mut out = vec![F::zero(); qap_num_variables + 1];
+            for (row, u_i) in matrix.iter().zip(&u) {
+                for &(coeff, index) in row {
+                    out[index] += *u_i * coeff;
+                }
+            }
+            out
+        };
+        let mut a = combine(&matrices.a);
+        let b = combine(&matrices.b);
+        let c = combine(&matrices.c);
+        for (a_i, u_i) in a.iter_mut().zip(&u[num_constraints..]).take(num_inputs) {
+            *a_i += u_i;
+        }
+
+        Ok((a, b, c, zt, qap_num_variables, domain.size()))
     }
 
     fn witness_map_from_matrices<F: PrimeField, D: EvaluationDomain<F>>(
@@ -161,8 +187,9 @@ mod tests {
     use ark_bn254::Bn254;
     use ark_crypto_primitives::snark::SNARK;
     use ark_ec::pairing::Pairing;
-    use ark_ff::FftField;
+    use ark_ff::{FftField, Field};
     use ark_groth16::{prepare_verifying_key, Groth16};
+    use ark_relations::{lc, r1cs::ConstraintSynthesizer};
     use rand::thread_rng;
     use std::fs::File;
     use std::io::BufReader;
@@ -273,5 +300,63 @@ mod tests {
     #[test]
     fn proves_mux16_bls12_381() {
         prove_and_verify::<Bls12_381>("mux16_bls", "mux16_bls.zkey");
+    }
+
+    /// Constrains x^(2^n) = y with y public, giving n constraints and 2 instance variables.
+    #[derive(Clone)]
+    struct SquaringChain<F> {
+        x: F,
+        n: usize,
+    }
+
+    impl<F: PrimeField> ConstraintSynthesizer<F> for SquaringChain<F> {
+        fn generate_constraints(self, cs: ConstraintSystemRef<F>) -> Result<(), SynthesisError> {
+            let mut value = self.x;
+            let mut var = cs.new_witness_variable(|| Ok(value))?;
+            for i in 1..=self.n {
+                value.square_in_place();
+                let next = if i == self.n {
+                    cs.new_input_variable(|| Ok(value))?
+                } else {
+                    cs.new_witness_variable(|| Ok(value))?
+                };
+                cs.enforce_constraint(lc!() + var, lc!() + var, lc!() + next)?;
+                var = next;
+            }
+            Ok(())
+        }
+    }
+
+    fn native_setup_proves<E: Pairing>() {
+        let mut rng = thread_rng();
+        for domain in [4, 8, 16, 32, 128] {
+            let x = E::ScalarField::from(3u64);
+            let circuit = SquaringChain { x, n: domain - 2 };
+            let y = (2..domain).fold(x, |v, _| v.square());
+            let pk = Groth16::<E, CircomReduction>::generate_random_parameters_with_reduction(
+                circuit.clone(),
+                &mut rng,
+            )
+            .unwrap();
+            let proof = Groth16::<E, CircomReduction>::create_random_proof_with_reduction(
+                circuit, &pk, &mut rng,
+            )
+            .unwrap();
+            let pvk = prepare_verifying_key(&pk.vk);
+            assert!(
+                Groth16::<E>::verify_with_processed_vk(&pvk, &[y], &proof).unwrap(),
+                "domain {domain}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_setup_proves_bn254() {
+        native_setup_proves::<Bn254>();
+    }
+
+    #[test]
+    fn native_setup_proves_bls12_381() {
+        native_setup_proves::<Bls12_381>();
     }
 }
