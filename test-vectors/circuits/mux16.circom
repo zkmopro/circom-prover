@@ -2,7 +2,7 @@ pragma circom 2.1.4;
 
 include "circomlib/circuits/multiplexer.circom";
 
-// Large enough for a domain of 64, where snarkjs and Arkworks roots of unity differ on BLS12-381.
+// Gives a domain of 64; snarkjs and Arkworks roots of unity on BLS12-381 differ from domain 8 up.
 template Mux16() {
     signal input in[16];
     signal input sel;
