@@ -60,14 +60,6 @@ fn curve_params(curve: Curve) -> (&'static str, BigUint) {
 pub fn verify_circom_proof(zkey_path: String, proof: CircomProof) -> Result<bool> {
     let curve = zkey_curve(&zkey_path)?;
     let (label, r) = curve_params(curve);
-    let points_valid = match curve {
-        Curve::Bn254 => proof.proof.try_to_bn254().is_some(),
-        Curve::Bls12_381 => proof.proof.try_to_bls12_381().is_some(),
-    };
-    if !points_valid || proof.pub_inputs.0.iter().any(|i| *i >= r) {
-        return Ok(false);
-    }
-
     let vkey_json = match curve {
         Curve::Bn254 => vkey_json::<Bn254>(&zkey_path, label)?,
         Curve::Bls12_381 => vkey_json::<Bls12_381>(&zkey_path, label)?,
@@ -78,6 +70,13 @@ pub fn verify_circom_proof(zkey_path: String, proof: CircomProof) -> Result<bool
             vkey_json["nPublic"],
             proof.pub_inputs.0.len()
         );
+    }
+    let points_valid = match curve {
+        Curve::Bn254 => proof.proof.try_to_bn254().is_some(),
+        Curve::Bls12_381 => proof.proof.try_to_bls12_381().is_some(),
+    };
+    if !points_valid || proof.pub_inputs.0.iter().any(|i| *i >= r) {
+        return Ok(false);
     }
     let inputs: Vec<String> = proof.pub_inputs.into();
     rust_rapidsnark::groth16_verify_wrapper(
@@ -261,6 +260,11 @@ mod tests {
             let mut proof = snarkjs_proof(name);
             proof.pub_inputs.0.pop();
             assert!(verify(name, proof).is_err(), "{name}: input count");
+
+            let mut proof = snarkjs_proof(name);
+            proof.pub_inputs.0.pop();
+            proof.proof.a.z += 1u32;
+            assert!(verify(name, proof).is_err(), "{name}: count and point");
             assert!(verify_circom_proof("missing.zkey".into(), snarkjs_proof(name)).is_err());
 
             assert!(prove_with("missing.zkey", || Ok(numbers(name, "witness"))).is_err());
