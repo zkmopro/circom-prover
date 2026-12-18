@@ -115,7 +115,7 @@ fn verify<T: Pairing + FieldSerialization>(
     if pub_inputs.0.len() + 1 != vk.gamma_abc_g1.len() {
         bail!(
             "expected {} public inputs, got {}",
-            vk.gamma_abc_g1.len() - 1,
+            vk.gamma_abc_g1.len().saturating_sub(1),
             pub_inputs.0.len()
         );
     }
