@@ -2,19 +2,19 @@
 
 //! Converts Arkworks types to the BigUint tuples that Solidity Groth16 verifiers expect.
 use ark_bls12_381::{
-    Bls12_381, Fq as bls12_381_fq, Fq2 as bls12_381_Fq2, Fr as bls12_381_Fr,
-    G1Affine as bls12_381_G1Affine, G2Affine as bls12_381_G2Affine,
+    Bls12_381, Fr as bls12_381_Fr, G1Affine as bls12_381_G1Affine, G2Affine as bls12_381_G2Affine,
 };
-use ark_bn254::{
-    Bn254, Fq as bn254_Fq, Fq2 as bn254_Fq2, Fr as bn254_Fr, G1Affine as bn254_G1Affine,
-    G2Affine as bn254_G2Affine,
+use ark_bn254::{Bn254, Fr as bn254_Fr, G1Affine as bn254_G1Affine, G2Affine as bn254_G2Affine};
+use ark_ec::{
+    short_weierstrass::{Affine, SWCurveConfig},
+    AffineRepr,
 };
-use ark_ec::AffineRepr;
-use ark_ff::{BigInteger, PrimeField};
-use ark_serialize::CanonicalDeserialize;
+use ark_ff::{BigInteger, Field, PrimeField};
 use num::BigUint;
-use num_traits::Zero;
+use num_traits::{One, Zero};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::str::FromStr;
 
 pub const PROTOCOL_GROTH16: &str = "groth16";
 pub const CURVE_BN254: &str = "bn128";
@@ -63,41 +63,50 @@ impl G1 {
         (self.x.clone(), self.y.clone(), self.z.clone())
     }
 
+    /// Returns `None` unless the point is canonical, on the curve and in the prime-order subgroup.
+    pub(crate) fn checked<P: SWCurveConfig>(&self) -> Option<Affine<P>> {
+        checked_affine(
+            std::slice::from_ref(&self.x),
+            std::slice::from_ref(&self.y),
+            std::slice::from_ref(&self.z),
+        )
+    }
+
     pub fn to_bn254(self) -> bn254_G1Affine {
-        let x: bn254_Fq = biguint_to_point(self.x);
-        let y: bn254_Fq = biguint_to_point(self.y);
-        if x.is_zero() && y.is_zero() {
-            bn254_G1Affine::identity()
-        } else {
-            bn254_G1Affine::new(x, y)
-        }
+        self.checked::<ark_bn254::g1::Config>()
+            .expect("invalid BN254 G1 point")
     }
 
     pub fn from_bn254(p: &bn254_G1Affine) -> Self {
-        let p_z = p.into_group();
-        Self {
-            x: point_to_biguint(p.x),
-            y: point_to_biguint(p.y),
-            z: point_to_biguint(p_z.z),
-        }
+        Self::from_affine(p)
     }
 
     pub fn to_bls12_381(self) -> bls12_381_G1Affine {
-        let x: bls12_381_fq = biguint_to_point(self.x);
-        let y: bls12_381_fq = biguint_to_point(self.y);
-        if x.is_zero() && y.is_zero() {
-            bls12_381_G1Affine::identity()
-        } else {
-            bls12_381_G1Affine::new(x, y)
-        }
+        self.checked::<ark_bls12_381::g1::Config>()
+            .expect("invalid BLS12-381 G1 point")
     }
 
     pub fn from_bls12_381(p: &bls12_381_G1Affine) -> Self {
-        let p_z = p.into_group();
-        Self {
-            x: point_to_biguint(p.x),
-            y: point_to_biguint(p.y),
-            z: point_to_biguint(p_z.z),
+        Self::from_affine(p)
+    }
+
+    fn from_affine<P: SWCurveConfig>(p: &Affine<P>) -> Self {
+        match p.xy() {
+            Some((x, y)) => {
+                let coord = |f: P::BaseField| {
+                    point_to_biguint(f.to_base_prime_field_elements().next().unwrap())
+                };
+                Self {
+                    x: coord(x),
+                    y: coord(y),
+                    z: BigUint::one(),
+                }
+            }
+            None => Self {
+                x: BigUint::zero(),
+                y: BigUint::one(),
+                z: BigUint::zero(),
+            },
         }
     }
 }
@@ -121,49 +130,45 @@ impl G2 {
         )
     }
 
+    /// Returns `None` unless the point is canonical, on the curve and in the prime-order subgroup.
+    pub(crate) fn checked<P: SWCurveConfig>(&self) -> Option<Affine<P>> {
+        checked_affine(&self.x, &self.y, &self.z)
+    }
+
     pub fn to_bn254(self) -> bn254_G2Affine {
-        let [x0, x1] = self.x;
-        let x = bn254_Fq2::new(biguint_to_point(x0), biguint_to_point(x1));
-
-        let [y0, y1] = self.y;
-        let y = bn254_Fq2::new(biguint_to_point(y0), biguint_to_point(y1));
-
-        if x.is_zero() && y.is_zero() {
-            bn254_G2Affine::identity()
-        } else {
-            bn254_G2Affine::new(x, y)
-        }
+        self.checked::<ark_bn254::g2::Config>()
+            .expect("invalid BN254 G2 point")
     }
 
     pub fn from_bn254(p: &bn254_G2Affine) -> Self {
-        let p_z = p.into_group();
-        Self {
-            x: [point_to_biguint(p.x.c0), point_to_biguint(p.x.c1)],
-            y: [point_to_biguint(p.y.c0), point_to_biguint(p.y.c1)],
-            z: [point_to_biguint(p_z.z.c0), point_to_biguint(p_z.z.c1)],
-        }
+        Self::from_affine(p)
     }
 
     pub fn to_bls12_381(self) -> bls12_381_G2Affine {
-        let [x0, x1] = self.x;
-        let x = bls12_381_Fq2::new(biguint_to_point(x0), biguint_to_point(x1));
-
-        let [y0, y1] = self.y;
-        let y = bls12_381_Fq2::new(biguint_to_point(y0), biguint_to_point(y1));
-
-        if x.is_zero() && y.is_zero() {
-            bls12_381_G2Affine::identity()
-        } else {
-            bls12_381_G2Affine::new(x, y)
-        }
+        self.checked::<ark_bls12_381::g2::Config>()
+            .expect("invalid BLS12-381 G2 point")
     }
 
     pub fn from_bls12_381(p: &bls12_381_G2Affine) -> Self {
-        let p_z = p.into_group();
-        Self {
-            x: [point_to_biguint(p.x.c0), point_to_biguint(p.x.c1)],
-            y: [point_to_biguint(p.y.c0), point_to_biguint(p.y.c1)],
-            z: [point_to_biguint(p_z.z.c0), point_to_biguint(p_z.z.c1)],
+        Self::from_affine(p)
+    }
+
+    fn from_affine<P: SWCurveConfig>(p: &Affine<P>) -> Self {
+        let pair = |f: &P::BaseField| {
+            let mut c = f.to_base_prime_field_elements().map(point_to_biguint);
+            [c.next().unwrap(), c.next().unwrap()]
+        };
+        match p.xy() {
+            Some((x, y)) => Self {
+                x: pair(&x),
+                y: pair(&y),
+                z: [BigUint::one(), BigUint::zero()],
+            },
+            None => Self {
+                x: [BigUint::zero(), BigUint::zero()],
+                y: [BigUint::one(), BigUint::zero()],
+                z: [BigUint::zero(), BigUint::zero()],
+            },
         }
     }
 }
@@ -180,6 +185,91 @@ pub struct Proof {
 impl Proof {
     pub fn as_tuple(&self) -> (G1Tup, G2Tup, G1Tup) {
         (self.a.as_tuple(), self.b.as_tuple(), self.c.as_tuple())
+    }
+
+    /// `None` if the curve label differs or any point fails the checks in `G1::checked`.
+    pub(crate) fn try_to_bn254(&self) -> Option<ark_groth16::Proof<Bn254>> {
+        if self.curve != CURVE_BN254 {
+            return None;
+        }
+        Some(ark_groth16::Proof {
+            a: self.a.checked::<ark_bn254::g1::Config>()?,
+            b: self.b.checked::<ark_bn254::g2::Config>()?,
+            c: self.c.checked::<ark_bn254::g1::Config>()?,
+        })
+    }
+
+    /// `None` if the curve label differs or any point fails the checks in `G1::checked`.
+    pub(crate) fn try_to_bls12_381(&self) -> Option<ark_groth16::Proof<Bls12_381>> {
+        if self.curve != CURVE_BLS12_381 {
+            return None;
+        }
+        Some(ark_groth16::Proof {
+            a: self.a.checked::<ark_bls12_381::g1::Config>()?,
+            b: self.b.checked::<ark_bls12_381::g2::Config>()?,
+            c: self.c.checked::<ark_bls12_381::g1::Config>()?,
+        })
+    }
+
+    pub fn from_snarkjs_json(json: &str) -> anyhow::Result<Self> {
+        let v: Value = serde_json::from_str(json)?;
+        let dec = |s: &Value| -> anyhow::Result<BigUint> {
+            let s = s
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("proof coordinate is not a string"))?;
+            Ok(BigUint::from_str(s)?)
+        };
+        let g1 = |key: &str| -> anyhow::Result<G1> {
+            match v[key].as_array().map(Vec::as_slice) {
+                Some([x, y, z]) => Ok(G1 {
+                    x: dec(x)?,
+                    y: dec(y)?,
+                    z: dec(z)?,
+                }),
+                _ => anyhow::bail!("{key} must hold 3 coordinates"),
+            }
+        };
+        let pair = |p: &Value| -> anyhow::Result<[BigUint; 2]> {
+            match p.as_array().map(Vec::as_slice) {
+                Some([c0, c1]) => Ok([dec(c0)?, dec(c1)?]),
+                _ => anyhow::bail!("pi_b entries must hold 2 coordinates"),
+            }
+        };
+        let b = match v["pi_b"].as_array().map(Vec::as_slice) {
+            Some([x, y, z]) => G2 {
+                x: pair(x)?,
+                y: pair(y)?,
+                z: pair(z)?,
+            },
+            _ => anyhow::bail!("pi_b must hold 3 coordinate pairs"),
+        };
+        let text = |key: &str| -> anyhow::Result<String> {
+            Ok(v[key]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("{key} must be a string"))?
+                .to_string())
+        };
+        Ok(Self {
+            a: g1("pi_a")?,
+            b,
+            c: g1("pi_c")?,
+            protocol: text("protocol")?,
+            curve: text("curve")?,
+        })
+    }
+
+    pub fn to_snarkjs_json(&self) -> String {
+        let s = |n: &BigUint| Value::String(n.to_string());
+        let g1 = |p: &G1| json!([s(&p.x), s(&p.y), s(&p.z)]);
+        let pair = |p: &[BigUint; 2]| json!([s(&p[0]), s(&p[1])]);
+        json!({
+            "pi_a": g1(&self.a),
+            "pi_b": [pair(&self.b.x), pair(&self.b.y), pair(&self.b.z)],
+            "pi_c": g1(&self.c),
+            "protocol": self.protocol,
+            "curve": self.curve,
+        })
+        .to_string()
     }
 }
 
@@ -209,30 +299,57 @@ impl From<ark_groth16::Proof<Bls12_381>> for Proof {
 
 impl From<Proof> for ark_groth16::Proof<Bn254> {
     fn from(src: Proof) -> Self {
-        ark_groth16::Proof {
-            a: src.a.to_bn254(),
-            b: src.b.to_bn254(),
-            c: src.c.to_bn254(),
-        }
+        src.try_to_bn254().expect("invalid BN254 proof")
     }
 }
 
 impl From<Proof> for ark_groth16::Proof<Bls12_381> {
     fn from(src: Proof) -> Self {
-        ark_groth16::Proof {
-            a: src.a.to_bls12_381(),
-            b: src.b.to_bls12_381(),
-            c: src.c.to_bls12_381(),
-        }
+        src.try_to_bls12_381().expect("invalid BLS12-381 proof")
     }
 }
 
+/// Builds a field element from its base-field coordinates, rejecting any coordinate >= the modulus.
+fn checked_field<F: Field>(coords: &[BigUint]) -> Option<F> {
+    let modulus: BigUint = <F::BasePrimeField as PrimeField>::MODULUS.into();
+    let elems = coords
+        .iter()
+        .map(|c| (*c < modulus).then(|| F::BasePrimeField::from(c.clone())))
+        .collect::<Option<Vec<_>>>()?;
+    F::from_base_prime_field_elems(elems)
+}
+
+/// Accepts snarkjs's canonical forms only: z = 1 for finite points, `[0, 1, 0]` for infinity.
+fn checked_affine<P: SWCurveConfig>(
+    x: &[BigUint],
+    y: &[BigUint],
+    z: &[BigUint],
+) -> Option<Affine<P>> {
+    let unit = |i: usize| {
+        if i == 0 {
+            BigUint::one()
+        } else {
+            BigUint::zero()
+        }
+    };
+    let is_const =
+        |v: &[BigUint], f: &dyn Fn(usize) -> BigUint| v.iter().enumerate().all(|(i, c)| *c == f(i));
+    let zero = |_: usize| BigUint::zero();
+    if x.len() != z.len() || y.len() != z.len() {
+        return None;
+    }
+    if is_const(z, &zero) {
+        return (is_const(x, &zero) && is_const(y, &unit)).then(Affine::<P>::identity);
+    }
+    if !is_const(z, &unit) {
+        return None;
+    }
+    let p = Affine::<P>::new_unchecked(checked_field(x)?, checked_field(y)?);
+    (p.is_on_curve() && p.is_in_correct_subgroup_assuming_on_curve()).then_some(p)
+}
+
 fn biguint_to_point<F: PrimeField>(point: BigUint) -> F {
-    let buf_size: usize = F::MODULUS_BIT_SIZE.div_ceil(8).try_into().unwrap();
-    let mut buf = point.to_bytes_le();
-    buf.resize(buf_size, 0u8);
-    let bigint = F::BigInt::deserialize_uncompressed(&buf[..]).expect("always works");
-    F::from_bigint(bigint).expect("always works")
+    checked_field(&[point]).expect("value must be below the field modulus")
 }
 
 fn point_to_biguint<F: PrimeField>(point: F) -> BigUint {
@@ -245,6 +362,199 @@ fn point_to_biguint<F: PrimeField>(point: F) -> BigUint {
 mod tests {
     use crate::prover::circom::{biguint_to_point, point_to_biguint, Inputs, Proof, G1, G2};
     use num::BigUint;
+
+    mod checked {
+        use super::*;
+        use ark_ec::{
+            short_weierstrass::{Affine, SWCurveConfig},
+            AffineRepr,
+        };
+        use ark_ff::{Field, PrimeField};
+
+        fn big(n: u32) -> BigUint {
+            BigUint::from(n)
+        }
+
+        fn modulus<P: SWCurveConfig>() -> BigUint {
+            <<P::BaseField as Field>::BasePrimeField as PrimeField>::MODULUS.into()
+        }
+
+        fn g1_of<P: SWCurveConfig>(p: &Affine<P>) -> G1 {
+            let (x, y) = p.xy().unwrap();
+            let c = |f: P::BaseField| {
+                point_to_biguint(f.to_base_prime_field_elements().next().unwrap())
+            };
+            G1 {
+                x: c(x),
+                y: c(y),
+                z: big(1),
+            }
+        }
+
+        fn g2_of<P: SWCurveConfig>(p: &Affine<P>) -> G2 {
+            let (x, y) = p.xy().unwrap();
+            let c = |f: P::BaseField| {
+                let mut it = f.to_base_prime_field_elements().map(point_to_biguint);
+                [it.next().unwrap(), it.next().unwrap()]
+            };
+            G2 {
+                x: c(x),
+                y: c(y),
+                z: [big(1), big(0)],
+            }
+        }
+
+        // Smallest-x on-curve point outside the prime-order subgroup.
+        fn off_subgroup<P: SWCurveConfig>() -> Affine<P> {
+            (1u64..)
+                .filter_map(|i| {
+                    Affine::<P>::get_point_from_x_unchecked(P::BaseField::from(i), false)
+                })
+                .find(|p| !p.is_in_correct_subgroup_assuming_on_curve())
+                .unwrap()
+        }
+
+        fn check_g1<P: SWCurveConfig>(has_cofactor: bool) {
+            let gen = Affine::<P>::generator();
+            let good = g1_of(&gen);
+            assert_eq!(good.checked::<P>(), Some(gen));
+
+            let identity = G1 {
+                x: big(0),
+                y: big(1),
+                z: big(0),
+            };
+            assert_eq!(identity.checked::<P>(), Some(Affine::<P>::identity()));
+
+            let off_curve = G1 {
+                x: big(1),
+                y: big(1),
+                z: big(1),
+            };
+            assert_eq!(off_curve.checked::<P>(), None);
+
+            let mut oversized = good.clone();
+            oversized.x += modulus::<P>();
+            assert_eq!(oversized.checked::<P>(), None);
+
+            let mut bad_z = good.clone();
+            bad_z.z = big(2);
+            assert_eq!(bad_z.checked::<P>(), None);
+            bad_z.z = big(0);
+            assert_eq!(bad_z.checked::<P>(), None);
+
+            if has_cofactor {
+                assert_eq!(g1_of(&off_subgroup::<P>()).checked::<P>(), None);
+            }
+        }
+
+        fn check_g2<P: SWCurveConfig>() {
+            let gen = Affine::<P>::generator();
+            let good = g2_of(&gen);
+            assert_eq!(good.checked::<P>(), Some(gen));
+
+            let identity = G2 {
+                x: [big(0), big(0)],
+                y: [big(1), big(0)],
+                z: [big(0), big(0)],
+            };
+            assert_eq!(identity.checked::<P>(), Some(Affine::<P>::identity()));
+
+            let off_curve = G2 {
+                x: [big(1), big(0)],
+                y: [big(1), big(0)],
+                z: [big(1), big(0)],
+            };
+            assert_eq!(off_curve.checked::<P>(), None);
+
+            let mut oversized = good.clone();
+            oversized.y[1] += modulus::<P>();
+            assert_eq!(oversized.checked::<P>(), None);
+
+            let mut bad_z = good.clone();
+            bad_z.z = [big(1), big(1)];
+            assert_eq!(bad_z.checked::<P>(), None);
+            bad_z.z = [big(0), big(1)];
+            assert_eq!(bad_z.checked::<P>(), None);
+
+            assert_eq!(g2_of(&off_subgroup::<P>()).checked::<P>(), None);
+        }
+
+        #[test]
+        fn bn254_g1() {
+            check_g1::<ark_bn254::g1::Config>(false);
+        }
+
+        #[test]
+        fn bn254_g2() {
+            check_g2::<ark_bn254::g2::Config>();
+        }
+
+        #[test]
+        fn bls12_381_g1() {
+            check_g1::<ark_bls12_381::g1::Config>(true);
+        }
+
+        #[test]
+        fn bls12_381_g2() {
+            check_g2::<ark_bls12_381::g2::Config>();
+        }
+
+        #[test]
+        fn identity_round_trips() {
+            let g1 = G1::from_bn254(&ark_bn254::G1Affine::identity());
+            assert_eq!(
+                (g1.x.clone(), g1.y.clone(), g1.z.clone()),
+                (big(0), big(1), big(0))
+            );
+            assert!(g1.to_bn254().is_zero());
+            let g2 = G2::from_bls12_381(&ark_bls12_381::G2Affine::identity());
+            assert!(g2.to_bls12_381().is_zero());
+        }
+
+        #[test]
+        #[should_panic(expected = "invalid BN254 G1 point")]
+        fn to_bn254_panics_on_invalid_point() {
+            let _ = G1 {
+                x: big(1),
+                y: big(1),
+                z: big(1),
+            }
+            .to_bn254();
+        }
+
+        #[test]
+        #[should_panic(expected = "below the field modulus")]
+        fn oversized_value_is_not_truncated() {
+            let _: ark_bn254::Fr = biguint_to_point(BigUint::from(1u8) << 300);
+        }
+
+        #[test]
+        fn proof_vectors_round_trip() {
+            for name in ["multiplier2", "multiplier2_bls", "mux16", "mux16_bls"] {
+                let text =
+                    std::fs::read_to_string(format!("./test-vectors/{name}.proof.json")).unwrap();
+                let proof = Proof::from_snarkjs_json(&text).unwrap();
+                let original: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let again: serde_json::Value =
+                    serde_json::from_str(&proof.to_snarkjs_json()).unwrap();
+                assert_eq!(original, again, "{name}");
+                if name.ends_with("_bls") {
+                    assert!(proof.try_to_bls12_381().is_some(), "{name}");
+                    assert!(proof.try_to_bn254().is_none(), "{name}");
+                } else {
+                    assert!(proof.try_to_bn254().is_some(), "{name}");
+                    assert!(proof.try_to_bls12_381().is_none(), "{name}");
+                }
+            }
+        }
+
+        #[test]
+        fn malformed_json_is_an_error() {
+            assert!(Proof::from_snarkjs_json("{}").is_err());
+            assert!(Proof::from_snarkjs_json("not json").is_err());
+        }
+    }
 
     mod bn254 {
         use super::*;

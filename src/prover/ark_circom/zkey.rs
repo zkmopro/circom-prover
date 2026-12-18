@@ -294,7 +294,7 @@ impl<'a, R: Read + Seek, P: Pairing + FieldSerialization> BinFile<'a, R, P> {
         let b_num_non_zero: usize = b.iter().map(|lc| lc.len()).sum();
         let matrices = ConstraintMatrices {
             num_instance_variables: header.n_public + 1,
-            num_witness_variables: header.n_vars - header.n_public,
+            num_witness_variables: header.n_vars - header.n_public - 1,
             num_constraints,
 
             a_num_non_zero,
@@ -431,7 +431,7 @@ impl<P: Pairing + FieldSerialization> HeaderGroth<P> {
 pub struct ZkeyHeaderReader {
     zkey_path: std::path::PathBuf,
     offset: usize,
-    data: Option<Vec<u8>>,
+    data: Vec<u8>,
     pub n8q: u32,
     pub n8r: u32,
     n_public: u32,
@@ -441,6 +441,25 @@ pub struct ZkeyHeaderReader {
     pub r: BigUint,
 }
 
+/// Scalar field of a zkey, identified by the r in its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Curve {
+    Bn254,
+    Bls12_381,
+}
+
+pub fn zkey_curve(path: &str) -> anyhow::Result<Curve> {
+    let mut reader = ZkeyHeaderReader::new(path);
+    reader.try_read()?;
+    if reader.r == BigUint::from(ark_bn254::Fr::MODULUS) {
+        Ok(Curve::Bn254)
+    } else if reader.r == BigUint::from(ark_bls12_381::Fr::MODULUS) {
+        Ok(Curve::Bls12_381)
+    } else {
+        anyhow::bail!("unknown curve detected in zkey")
+    }
+}
+
 // Reads only the start of a zkey to get its Groth16 header, which tells which curve the key uses.
 // The integer sizes come from the file, so this reads them directly instead of using the typed parser.
 impl ZkeyHeaderReader {
@@ -448,7 +467,7 @@ impl ZkeyHeaderReader {
         ZkeyHeaderReader {
             zkey_path: std::path::PathBuf::from(zkey_path),
             offset: 0,
-            data: None,
+            data: Vec::new(),
             n8q: 0,
             n8r: 0,
             n_public: 0,
@@ -460,79 +479,84 @@ impl ZkeyHeaderReader {
     }
 
     pub fn read(&mut self) {
-        let mut file = File::open(self.zkey_path.clone()).unwrap();
-        let mut zkey_bytes = vec![0; 512];
-        file.read_exact(&mut zkey_bytes).unwrap();
-        self.data = Some(zkey_bytes);
-        self.parse();
+        self.try_read().expect("failed to read zkey header")
     }
 
-    fn parse(&mut self) {
-        let _magic = self.read_u32();
-        let _version = self.read_u32();
-        let num_sections = self.read_u32();
-        for i in 0..num_sections {
-            if i > 1 {
-                return;
-            }
-            let section_id = self.read_u32();
-            let section_len = self.read_u64();
-            self.read_section(section_id, section_len);
+    pub fn try_read(&mut self) -> anyhow::Result<()> {
+        // Covers the two header sections of both supported curves.
+        let mut data = Vec::new();
+        File::open(&self.zkey_path)?
+            .take(512)
+            .read_to_end(&mut data)?;
+        self.data = data;
+        self.offset = 0;
+        self.parse()
+    }
+
+    fn parse(&mut self) -> anyhow::Result<()> {
+        if self.take(4)? != b"zkey" {
+            anyhow::bail!("not a zkey file");
         }
+        let _version = self.read_u32()?;
+        let num_sections = self.read_u32()?;
+        for _ in 0..num_sections.min(2) {
+            let section_id = self.read_u32()?;
+            let section_len = self.read_u64()?;
+            self.read_section(section_id, section_len)?;
+        }
+        Ok(())
     }
 
-    fn read_section(&mut self, section_n: u32, section_len: u64) {
+    fn read_section(&mut self, section_n: u32, section_len: u64) -> anyhow::Result<()> {
         match section_n {
             1 => self.read_header(section_len),
             2 => self.read_groth16_header(section_len),
-            _ => panic!("unknown section index"),
+            _ => anyhow::bail!("unknown section index {section_n}"),
         }
     }
 
-    fn read_u32(&mut self) -> u32 {
-        let v = u32::from_le_bytes(
-            self.data.as_ref().unwrap()[self.offset..(self.offset + 4)]
-                .try_into()
-                .unwrap(),
-        );
-        self.offset += 4;
-        v
+    fn take(&mut self, len: usize) -> anyhow::Result<&[u8]> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .filter(|end| *end <= self.data.len())
+            .ok_or_else(|| anyhow::anyhow!("zkey header is truncated"))?;
+        let bytes = &self.data[self.offset..end];
+        self.offset = end;
+        Ok(bytes)
     }
 
-    fn read_u64(&mut self) -> u64 {
-        let v = u64::from_le_bytes(
-            self.data.as_ref().unwrap()[self.offset..(self.offset + 8)]
-                .try_into()
-                .unwrap(),
-        );
-        self.offset += 8;
-        v
+    fn read_u32(&mut self) -> anyhow::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into()?))
     }
 
-    fn read_bigint(&mut self, n8: u32) -> BigUint {
-        let usize_n8 = usize::try_from(n8).unwrap();
-        let bytes = &self.data.as_ref().unwrap()[self.offset..(self.offset + usize_n8)];
-        self.offset += usize_n8;
-        BigUint::from_bytes_le(bytes)
+    fn read_u64(&mut self) -> anyhow::Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into()?))
     }
 
-    fn read_header(&mut self, _section_len: u64) {
-        let key_type = self.read_u32();
+    fn read_bigint(&mut self, n8: u32) -> anyhow::Result<BigUint> {
+        Ok(BigUint::from_bytes_le(self.take(usize::try_from(n8)?)?))
+    }
+
+    fn read_header(&mut self, _section_len: u64) -> anyhow::Result<()> {
+        let key_type = self.read_u32()?;
         if key_type != 1 {
-            panic!("non-groth16 zkey detected");
+            anyhow::bail!("non-groth16 zkey detected");
         }
+        Ok(())
     }
 
-    fn read_groth16_header(&mut self, _section_len: u64) {
-        self.n8q = self.read_u32();
-        self.q = self.read_bigint(self.n8q);
+    fn read_groth16_header(&mut self, _section_len: u64) -> anyhow::Result<()> {
+        self.n8q = self.read_u32()?;
+        self.q = self.read_bigint(self.n8q)?;
 
-        self.n8r = self.read_u32();
-        self.r = self.read_bigint(self.n8r);
+        self.n8r = self.read_u32()?;
+        self.r = self.read_bigint(self.n8r)?;
 
-        self.n_vars = self.read_u32();
-        self.n_public = self.read_u32();
-        self.domain_size = self.read_u32();
+        self.n_vars = self.read_u32()?;
+        self.n_public = self.read_u32()?;
+        self.domain_size = self.read_u32()?;
+        Ok(())
     }
 }
 
@@ -689,7 +713,7 @@ mod tests {
         let mut binfile = BinFile::<_, Bls12_381>::new(&mut file).unwrap();
         let header = binfile.groth_header().unwrap();
         assert_eq!(header.n_vars, 4);
-        assert_eq!(header.n_public, 1);
+        assert_eq!(header.n_public, 2);
         assert_eq!(header.domain_size, 4);
         assert_eq!(header.power, 2);
     }
@@ -1013,5 +1037,70 @@ mod tests {
         assert_eq!(zkey_reader.n8r, 32);
         assert_eq!(zkey_reader.q, BigUint::from(ark_bls12_381::Fq::MODULUS));
         assert_eq!(zkey_reader.r, BigUint::from(ark_bls12_381::Fr::MODULUS));
+    }
+
+    fn temp_file(name: &str, bytes: &[u8]) -> String {
+        let path = std::env::temp_dir().join(format!("zkey_test_{}_{name}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    fn bad_zkey_paths() -> Vec<String> {
+        vec![
+            "./test-vectors/does_not_exist.zkey".to_string(),
+            temp_file("short", &[0u8; 100]),
+            temp_file("not_zkey", &[b'x'; 600]),
+        ]
+    }
+
+    #[test]
+    fn try_read_rejects_bad_files() {
+        for path in bad_zkey_paths() {
+            assert!(ZkeyHeaderReader::new(&path).try_read().is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn zkey_curve_rejects_bad_files() {
+        for path in bad_zkey_paths() {
+            assert!(zkey_curve(&path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn zkey_curve_rejects_truncated_zkey() {
+        let bytes = std::fs::read("./test-vectors/test.zkey").unwrap();
+        let path = temp_file("truncated", &bytes[..60]);
+        assert!(zkey_curve(&path).is_err());
+    }
+
+    #[test]
+    fn try_read_is_repeatable() {
+        let mut reader = ZkeyHeaderReader::new("./test-vectors/test.zkey");
+        reader.try_read().unwrap();
+        let first = reader.r.clone();
+        reader.try_read().unwrap();
+        assert_eq!(first, reader.r);
+        assert_eq!(first, BigUint::from(ark_bn254::Fr::MODULUS));
+    }
+
+    #[test]
+    fn zkey_curve_detects_curve() {
+        for name in ["test", "multiplier2_final", "mux16"] {
+            let path = format!("./test-vectors/{name}.zkey");
+            assert_eq!(zkey_curve(&path).unwrap(), Curve::Bn254, "{name}");
+        }
+        for name in ["multiplier2_bls", "mux16_bls"] {
+            let path = format!("./test-vectors/{name}.zkey");
+            assert_eq!(zkey_curve(&path).unwrap(), Curve::Bls12_381, "{name}");
+        }
+    }
+
+    #[test]
+    fn matrices_split_instance_and_witness_variables() {
+        let mut file = File::open("./test-vectors/multiplier2_bls.zkey").unwrap();
+        let (_, matrices) = read_zkey::<_, Bls12_381>(&mut file).unwrap();
+        assert_eq!(matrices.num_instance_variables, 3);
+        assert_eq!(matrices.num_witness_variables, 1);
     }
 }
