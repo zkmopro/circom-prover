@@ -75,23 +75,35 @@ fn parse_rust_witness_inputs(json_str: &str) -> anyhow::Result<HashMap<String, V
     };
     map.into_iter()
         .map(|(key, val)| {
-            let serde_json::Value::Array(items) = val else {
-                anyhow::bail!("input {key:?} must be an array of strings");
-            };
-            let ints = items
-                .iter()
-                .enumerate()
-                .map(|(i, item)| {
-                    let s = item
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("input {key:?}[{i}] is not a string"))?;
-                    BigInt::from_str(s)
-                        .map_err(|_| anyhow::anyhow!("input {key:?}[{i}] is not a decimal integer"))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
+            let mut ints = Vec::new();
+            flatten_input(&key, &val, &mut ints)?;
             Ok((key, ints))
         })
         .collect()
+}
+
+/// Accepts the input forms snarkjs does: integers, decimal strings and nested arrays of them.
+#[cfg(feature = "rustwitness")]
+fn flatten_input(key: &str, val: &serde_json::Value, out: &mut Vec<BigInt>) -> anyhow::Result<()> {
+    use serde_json::Value;
+
+    let int = match val {
+        Value::Array(items) => {
+            return items
+                .iter()
+                .try_for_each(|item| flatten_input(key, item, out));
+        }
+        Value::String(s) => BigInt::from_str(s).ok(),
+        // Numbers beyond 64 bits lose precision in JSON, so those must be strings.
+        Value::Number(n) => n
+            .as_u64()
+            .map(BigInt::from)
+            .or_else(|| n.as_i64().map(BigInt::from)),
+        _ => None,
+    };
+    let i = out.len();
+    out.push(int.ok_or_else(|| anyhow::anyhow!("input {key:?}[{i}] is not an integer"))?);
+    Ok(())
 }
 
 /// Starts the witness calculation on a thread. Fails up front if the backend is disabled.

@@ -270,17 +270,47 @@ mod tests {
         }
 
         #[test]
-        fn non_string_input_is_an_error() {
-            assert!(prove_rust_witness(r#"{"a":1}"#).is_err());
-            assert!(prove_rust_witness(r#"{"a":[1],"b":["2"]}"#).is_err());
-            assert!(prove_rust_witness(r#"{"a":["x"],"b":["2"]}"#).is_err());
+        fn snarkjs_style_inputs_are_accepted() {
+            for input in [
+                r#"{"a":2,"b":3}"#,
+                r#"{"a":"2","b":"3"}"#,
+                r#"{"a":[2],"b":["3"]}"#,
+                r#"{"a":[["2"]],"b":3}"#,
+            ] {
+                let proof = prove_rust_witness(input).unwrap_or_else(|e| panic!("{input}: {e:#}"));
+                let public: Vec<String> = proof.pub_inputs.clone().into();
+                assert_eq!(public, ["6", "2"], "{input}");
+                assert!(CircomProver::verify(
+                    ProofLib::Arkworks,
+                    proof,
+                    path("multiplier2_final.zkey")
+                )
+                .unwrap());
+            }
+        }
+
+        #[test]
+        fn non_integer_input_is_an_error() {
+            for a in [
+                "true",
+                "null",
+                "{}",
+                "1.5",
+                "1e30",
+                r#""x""#,
+                r#""""#,
+                r#"["2",null]"#,
+            ] {
+                let input = format!(r#"{{"a":{a},"b":"3"}}"#);
+                assert!(prove_rust_witness(&input).is_err(), "{input}");
+            }
         }
 
         #[test]
         fn errors_do_not_leak_input_values() {
             for input in [
                 r#"{"a":["987654321notanumber"],"b":["2"]}"#,
-                r#"{"a":[987654321],"b":["2"]}"#,
+                r#"{"a":987654321.5,"b":["2"]}"#,
             ] {
                 let err = format!("{:#}", prove_rust_witness(input).unwrap_err());
                 assert!(!err.contains("987654321"), "{err}");
