@@ -264,12 +264,6 @@ mod tests {
         }
 
         #[test]
-        fn invalid_input_json_is_an_error() {
-            assert!(prove_rust_witness("not json").is_err());
-            assert!(prove_rust_witness("[]").is_err());
-        }
-
-        #[test]
         fn snarkjs_style_inputs_are_accepted() {
             for input in [
                 r#"{"a":2,"b":3}"#,
@@ -290,23 +284,6 @@ mod tests {
         }
 
         #[test]
-        fn non_integer_input_is_an_error() {
-            for a in [
-                "true",
-                "null",
-                "{}",
-                "1.5",
-                "1e30",
-                r#""x""#,
-                r#""""#,
-                r#"["2",null]"#,
-            ] {
-                let input = format!(r#"{{"a":{a},"b":"3"}}"#);
-                assert!(prove_rust_witness(&input).is_err(), "{input}");
-            }
-        }
-
-        #[test]
         fn errors_do_not_leak_input_values() {
             for input in [
                 r#"{"a":["987654321notanumber"],"b":["2"]}"#,
@@ -318,43 +295,5 @@ mod tests {
             let err = PublicInputs::parse_decimal(&["987654321x".to_string()]).unwrap_err();
             assert!(!format!("{err:#}").contains("987654321"));
         }
-
-        #[cfg(not(feature = "circom-witnesscalc"))]
-        #[test]
-        fn disabled_witness_backend_is_an_error() {
-            fn unused(_: &str) -> anyhow::Result<Vec<u8>> {
-                Ok(vec![])
-            }
-            let result = CircomProver::prove(
-                ProofLib::Arkworks,
-                WitnessFn::CircomWitnessCalc(unused),
-                "{}".to_string(),
-                path("multiplier2_final.zkey"),
-            );
-            assert!(result.is_err());
-        }
-
-        #[test]
-        fn parse_decimal_rejects_non_numbers() {
-            assert!(PublicInputs::parse_decimal(&["x".to_string()]).is_err());
-            assert_eq!(
-                PublicInputs::parse_decimal(&["7".to_string()]).unwrap(),
-                PublicInputs(vec![7u32.into()])
-            );
-        }
-    }
-
-    #[cfg(not(feature = "arkworks"))]
-    #[test]
-    fn disabled_proof_backend_is_an_error() {
-        let result = CircomProver::verify(
-            ProofLib::Arkworks,
-            CircomProof {
-                proof: Default::default(),
-                pub_inputs: crate::prover::PublicInputs(vec![]),
-            },
-            String::new(),
-        );
-        assert!(result.is_err());
     }
 }

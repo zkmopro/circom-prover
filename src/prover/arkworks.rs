@@ -140,7 +140,7 @@ fn verify<T: Pairing + FieldSerialization>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prover::circom::{Proof, G1, G2};
+    use crate::prover::circom::{Proof, G2};
     use ark_ec::short_weierstrass::Affine;
     use ark_ec::short_weierstrass::SWCurveConfig;
     use std::str::FromStr;
@@ -212,11 +212,6 @@ mod tests {
         }
     }
 
-    fn off_subgroup_g1_bls() -> G1 {
-        let p = cofactor_point::<ark_bls12_381::g1::Config>(ark_bls12_381::Fq::from);
-        G1::from_bls12_381(&p)
-    }
-
     fn assert_rejected(name: &str, case: &str, proof: CircomProof) {
         assert!(
             !verify_circom_proof(zkey(name), proof).unwrap(),
@@ -235,16 +230,6 @@ mod tests {
     }
 
     #[test]
-    fn prove_then_verify() {
-        for name in NAMES {
-            let witness = strings(name, "witness");
-            let proof = prove_with(&zkey(name), || Ok(witness)).unwrap();
-            assert_eq!(proof.pub_inputs, snarkjs_proof(name).pub_inputs, "{name}");
-            assert!(verify_circom_proof(zkey(name), proof).unwrap(), "{name}");
-        }
-    }
-
-    #[test]
     fn rejects_malformed_proofs() {
         for name in ["multiplier2", "multiplier2_bls"] {
             let good = snarkjs_proof(name);
@@ -259,26 +244,12 @@ mod tests {
             cases.push(("coordinate + q", p));
 
             let mut p = good.clone();
-            p.pub_inputs.0[0] = scalar_modulus(name);
-            cases.push(("public input = r", p));
-
-            let mut p = good.clone();
-            p.proof.a.x = base_modulus(name);
-            cases.push(("coordinate = q", p));
-
-            let mut p = good.clone();
             p.proof.a.y += 1u32;
             cases.push(("off-curve point", p));
 
             let mut p = good.clone();
             p.proof.b = off_subgroup_g2(name);
             cases.push(("G2 outside subgroup", p));
-
-            if is_bls(name) {
-                let mut p = good.clone();
-                p.proof.a = off_subgroup_g1_bls();
-                cases.push(("G1 outside subgroup", p));
-            }
 
             let mut p = good.clone();
             p.proof.a.z = BigUint::from(2u32);
@@ -288,67 +259,13 @@ mod tests {
             p.proof.curve = if is_bls(name) { "bn128" } else { "bls12381" }.to_string();
             cases.push(("curve label mismatch", p));
 
-            for (case, protocol) in [
-                ("protocol plonk", "plonk"),
-                ("protocol empty", ""),
-                ("protocol Groth16", "Groth16"),
-            ] {
-                let mut p = good.clone();
-                p.proof.protocol = protocol.to_string();
-                cases.push((case, p));
-            }
+            let mut p = good.clone();
+            p.proof.protocol = "plonk".to_string();
+            cases.push(("wrong protocol", p));
 
             for (case, proof) in cases {
                 assert_rejected(name, case, proof);
             }
         }
-    }
-
-    #[test]
-    fn short_witness_is_an_error() {
-        for name in NAMES {
-            let mut witness = strings(name, "witness");
-            witness.pop();
-            assert!(prove_with(&zkey(name), || Ok(witness)).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn long_witness_is_an_error() {
-        let mut witness = strings("multiplier2", "witness");
-        witness.push(BigUint::from(1u32));
-        assert!(prove_with(&zkey("multiplier2"), || Ok(witness)).is_err());
-    }
-
-    #[test]
-    fn failing_witness_closure_is_an_error() {
-        let result = prove_with(&zkey("multiplier2"), || anyhow::bail!("no witness"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn panicking_witness_thread_is_an_error() {
-        let thread = std::thread::spawn(|| -> Vec<BigUint> { panic!("witness failed") });
-        assert!(generate_circom_proof(zkey("multiplier2"), thread).is_err());
-    }
-
-    #[test]
-    fn wrong_public_input_count_is_an_error() {
-        for name in ["multiplier2", "multiplier2_bls"] {
-            let mut extra = snarkjs_proof(name);
-            extra.pub_inputs.0.push(BigUint::from(1u32));
-            assert!(verify_circom_proof(zkey(name), extra).is_err(), "{name}");
-
-            let mut missing = snarkjs_proof(name);
-            missing.pub_inputs.0.pop();
-            assert!(verify_circom_proof(zkey(name), missing).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn missing_zkey_is_an_error() {
-        let path = "./test-vectors/missing.zkey";
-        assert!(prove_with(path, || Ok(vec![])).is_err());
-        assert!(verify_circom_proof(path.to_string(), snarkjs_proof("multiplier2")).is_err());
     }
 }

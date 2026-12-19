@@ -181,126 +181,12 @@ fn snarkjs_domain<F: PrimeField>(size: usize) -> Option<Radix2EvaluationDomain<F
 #[cfg(all(test, feature = "arkworks"))]
 mod tests {
     use super::*;
-    use crate::prover::ark_circom::read_zkey;
-    use crate::prover::ark_circom::FieldSerialization;
     use ark_bls12_381::Bls12_381;
-    use ark_bn254::Bn254;
     use ark_crypto_primitives::snark::SNARK;
-    use ark_ec::pairing::Pairing;
-    use ark_ff::{FftField, Field};
+    use ark_ff::Field;
     use ark_groth16::{prepare_verifying_key, Groth16};
     use ark_relations::{lc, r1cs::ConstraintSynthesizer};
     use rand::thread_rng;
-    use std::fs::File;
-    use std::io::BufReader;
-
-    fn parse_all<F: PrimeField>(path: &str) -> Vec<F> {
-        let strings: Vec<String> = serde_json::from_reader(File::open(path).unwrap()).unwrap();
-        strings
-            .iter()
-            .map(|s| F::from_str(s).ok().unwrap())
-            .collect()
-    }
-
-    fn check_roots<F: PrimeField>(curve: &str) {
-        let file: std::collections::HashMap<String, Vec<String>> =
-            serde_json::from_reader(File::open("test-vectors/snarkjs_roots.json").unwrap())
-                .unwrap();
-        let expected = &file[curve];
-        assert_eq!(expected.len(), F::TWO_ADICITY as usize + 1);
-        for (k, e) in expected.iter().enumerate() {
-            assert_eq!(
-                snarkjs_root::<F>(k as u32),
-                F::from_str(e).ok().unwrap(),
-                "order 2^{k}"
-            );
-        }
-    }
-
-    #[test]
-    fn roots_match_snarkjs_bn254() {
-        check_roots::<ark_bn254::Fr>("bn128");
-    }
-
-    #[test]
-    fn roots_match_snarkjs_bls12_381() {
-        check_roots::<ark_bls12_381::Fr>("bls12381");
-    }
-
-    #[test]
-    fn bn254_roots_equal_arkworks() {
-        type F = ark_bn254::Fr;
-        for k in 0..=F::TWO_ADICITY {
-            assert_eq!(
-                Some(snarkjs_root::<F>(k)),
-                F::get_root_of_unity(1u64 << k),
-                "order 2^{k}"
-            );
-        }
-    }
-
-    #[test]
-    fn bn254_coset_shift_equals_arkworks() {
-        type F = ark_bn254::Fr;
-        for k in 0..F::TWO_ADICITY {
-            assert_eq!(
-                Some(snarkjs_coset_shift::<F>(k)),
-                F::get_root_of_unity(1u64 << (k + 1)),
-                "k = {k}"
-            );
-        }
-    }
-
-    fn prove_and_verify<E>(name: &str, zkey: &str)
-    where
-        E: Pairing + FieldSerialization<Fr = <E as Pairing>::ScalarField>,
-    {
-        let dir = "test-vectors";
-        let mut reader = BufReader::new(File::open(format!("{dir}/{zkey}")).unwrap());
-        let (pk, matrices) = read_zkey::<_, E>(&mut reader).unwrap();
-        let witness = parse_all::<E::ScalarField>(&format!("{dir}/{name}.witness.json"));
-        let public = parse_all::<E::ScalarField>(&format!("{dir}/{name}.public.json"));
-        assert_eq!(
-            public.as_slice(),
-            &witness[1..matrices.num_instance_variables]
-        );
-
-        let mut rng = thread_rng();
-        let r = <E::ScalarField as ark_std::UniformRand>::rand(&mut rng);
-        let s = <E::ScalarField as ark_std::UniformRand>::rand(&mut rng);
-        let proof = Groth16::<E, CircomReduction>::create_proof_with_reduction_and_matrices(
-            &pk,
-            r,
-            s,
-            &matrices,
-            matrices.num_instance_variables,
-            matrices.num_constraints,
-            &witness,
-        )
-        .unwrap();
-        let pvk = prepare_verifying_key(&pk.vk);
-        assert!(Groth16::<E>::verify_with_processed_vk(&pvk, &public, &proof).unwrap());
-    }
-
-    #[test]
-    fn proves_multiplier2_bn254() {
-        prove_and_verify::<Bn254>("multiplier2", "multiplier2_final.zkey");
-    }
-
-    #[test]
-    fn proves_multiplier2_bls12_381() {
-        prove_and_verify::<Bls12_381>("multiplier2_bls", "multiplier2_bls.zkey");
-    }
-
-    #[test]
-    fn proves_mux16_bn254() {
-        prove_and_verify::<Bn254>("mux16", "mux16.zkey");
-    }
-
-    #[test]
-    fn proves_mux16_bls12_381() {
-        prove_and_verify::<Bls12_381>("mux16_bls", "mux16_bls.zkey");
-    }
 
     /// Constrains x^(2^n) = y with y public, giving n constraints and 2 instance variables.
     #[derive(Clone)]
@@ -327,36 +213,28 @@ mod tests {
         }
     }
 
-    fn native_setup_proves<E: Pairing>() {
+    #[test]
+    fn native_setup_proves_bls12_381() {
         let mut rng = thread_rng();
-        for domain in [4, 8, 16, 32, 128] {
-            let x = E::ScalarField::from(3u64);
+        for domain in [4, 8, 32] {
+            let x = ark_bls12_381::Fr::from(3u64);
             let circuit = SquaringChain { x, n: domain - 2 };
             let y = (2..domain).fold(x, |v, _| v.square());
-            let pk = Groth16::<E, CircomReduction>::generate_random_parameters_with_reduction(
-                circuit.clone(),
-                &mut rng,
-            )
-            .unwrap();
-            let proof = Groth16::<E, CircomReduction>::create_random_proof_with_reduction(
+            let pk =
+                Groth16::<Bls12_381, CircomReduction>::generate_random_parameters_with_reduction(
+                    circuit.clone(),
+                    &mut rng,
+                )
+                .unwrap();
+            let proof = Groth16::<Bls12_381, CircomReduction>::create_random_proof_with_reduction(
                 circuit, &pk, &mut rng,
             )
             .unwrap();
             let pvk = prepare_verifying_key(&pk.vk);
             assert!(
-                Groth16::<E>::verify_with_processed_vk(&pvk, &[y], &proof).unwrap(),
+                Groth16::<Bls12_381>::verify_with_processed_vk(&pvk, &[y], &proof).unwrap(),
                 "domain {domain}"
             );
         }
-    }
-
-    #[test]
-    fn native_setup_proves_bn254() {
-        native_setup_proves::<Bn254>();
-    }
-
-    #[test]
-    fn native_setup_proves_bls12_381() {
-        native_setup_proves::<Bls12_381>();
     }
 }

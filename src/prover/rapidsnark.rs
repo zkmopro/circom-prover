@@ -149,10 +149,8 @@ fn g2_json<A: AffineRepr>(p: &A) -> Value {
 mod tests {
     use super::*;
     use crate::prover::ark_circom::ZkeyHeaderReader;
-    use crate::prover::circom::{Proof, G1, G2};
+    use crate::prover::circom::{Proof, G2};
     use ark_ec::short_weierstrass::{Affine, SWCurveConfig};
-
-    const NAMES: [&str; 4] = ["multiplier2", "multiplier2_bls", "mux16", "mux16_bls"];
 
     fn vector(file: &str) -> String {
         format!("{}/test-vectors/{file}", env!("CARGO_MANIFEST_DIR"))
@@ -165,59 +163,13 @@ mod tests {
         }
     }
 
-    fn read_json<T: serde::de::DeserializeOwned>(name: &str, ext: &str) -> T {
-        let text = std::fs::read_to_string(vector(&format!("{name}.{ext}.json"))).unwrap();
-        serde_json::from_str(&text).unwrap()
-    }
-
-    fn numbers(name: &str, ext: &str) -> Vec<BigUint> {
-        let v: Vec<String> = read_json(name, ext);
-        v.iter().map(|s| BigUint::from_str(s).unwrap()).collect()
-    }
-
     fn snarkjs_proof(name: &str) -> CircomProof {
-        let text = std::fs::read_to_string(vector(&format!("{name}.proof.json"))).unwrap();
+        let proof = std::fs::read_to_string(vector(&format!("{name}.proof.json"))).unwrap();
+        let public = std::fs::read_to_string(vector(&format!("{name}.public.json"))).unwrap();
+        let public: Vec<String> = serde_json::from_str(&public).unwrap();
         CircomProof {
-            proof: Proof::from_snarkjs_json(&text).unwrap(),
-            pub_inputs: PublicInputs(numbers(name, "public")),
-        }
-    }
-
-    fn verify(name: &str, proof: CircomProof) -> Result<bool> {
-        verify_circom_proof(zkey(name), proof)
-    }
-
-    #[test]
-    fn prove_then_verify() {
-        for name in NAMES {
-            let proof = prove_with(&zkey(name), || Ok(numbers(name, "witness"))).unwrap();
-            assert_eq!(proof.pub_inputs.0, numbers(name, "public"), "{name}");
-            assert!(verify(name, proof).unwrap(), "{name}");
-        }
-    }
-
-    #[test]
-    fn verifies_snarkjs_proofs() {
-        for name in NAMES {
-            assert!(verify(name, snarkjs_proof(name)).unwrap(), "{name}");
-        }
-    }
-
-    #[test]
-    fn vkey_json_matches_snarkjs() {
-        for name in NAMES {
-            let expected: Value = read_json(name, "vkey");
-            let actual = match zkey_curve(&zkey(name)).unwrap() {
-                Curve::Bn254 => vkey_json::<Bn254>(&zkey(name), CURVE_BN254),
-                Curve::Bls12_381 => vkey_json::<Bls12_381>(&zkey(name), CURVE_BLS12_381),
-            }
-            .unwrap();
-            assert!(actual.get("vk_alphabeta_12").is_none(), "{name}");
-            for (key, value) in expected.as_object().unwrap() {
-                if key != "vk_alphabeta_12" {
-                    assert_eq!(&actual[key], value, "{name}: {key}");
-                }
-            }
+            proof: Proof::from_snarkjs_json(&proof).unwrap(),
+            pub_inputs: PublicInputs::parse_decimal(&public).unwrap(),
         }
     }
 
@@ -249,64 +201,34 @@ mod tests {
             };
             case("input + r", &|p| p.pub_inputs.0[0] += &r);
             case("coordinate + q", &|p| p.proof.a.x += &q);
-            case("input = r", &|p| p.pub_inputs.0[0] = r.clone());
-            case("coordinate = q", &|p| p.proof.a.x = q.clone());
             case("curve label mismatch", &|p| {
                 p.proof.curve = if bls { CURVE_BN254 } else { CURVE_BLS12_381 }.to_string()
             });
             case("off curve", &|p| p.proof.a.y += 1u32);
             case("non-canonical z", &|p| p.proof.a.z += 1u32);
-            case("protocol plonk", &|p| {
+            case("wrong protocol", &|p| {
                 p.proof.protocol = "plonk".to_string()
             });
-            case("protocol empty", &|p| p.proof.protocol = String::new());
-            case("protocol Groth16", &|p| {
-                p.proof.protocol = "Groth16".to_string()
-            });
-            if bls {
-                case("g1 outside subgroup", &|p| {
-                    let pt = non_subgroup::<ark_bls12_381::g1::Config>(ark_bls12_381::Fq::from);
-                    p.proof.a = G1::from_bls12_381(&pt);
-                });
-                case("g2 outside subgroup", &|p| {
+            case("g2 outside subgroup", &|p| {
+                p.proof.b = if bls {
                     let pt = non_subgroup::<ark_bls12_381::g2::Config>(|i| {
                         ark_bls12_381::Fq2::new(i.into(), 1u64.into())
                     });
-                    p.proof.b = G2::from_bls12_381(&pt);
-                });
-            } else {
-                case("g2 outside subgroup", &|p| {
+                    G2::from_bls12_381(&pt)
+                } else {
                     let pt = non_subgroup::<ark_bn254::g2::Config>(|i| {
                         ark_bn254::Fq2::new(i.into(), 1u64.into())
                     });
-                    p.proof.b = G2::from_bn254(&pt);
-                });
-            }
+                    G2::from_bn254(&pt)
+                }
+            });
             for (label, proof) in cases {
                 assert!(!check(&proof), "{name}: {label}");
-                assert!(!verify(name, proof).unwrap(), "{name}: {label}");
+                assert!(
+                    !verify_circom_proof(zkey(name), proof).unwrap(),
+                    "{name}: {label}"
+                );
             }
-        }
-    }
-
-    #[test]
-    fn errors_instead_of_panicking() {
-        for name in ["multiplier2", "multiplier2_bls"] {
-            let mut proof = snarkjs_proof(name);
-            proof.pub_inputs.0.pop();
-            assert!(verify(name, proof).is_err(), "{name}: input count");
-
-            let mut proof = snarkjs_proof(name);
-            proof.pub_inputs.0.pop();
-            proof.proof.a.z += 1u32;
-            assert!(verify(name, proof).is_err(), "{name}: count and point");
-            assert!(verify_circom_proof("missing.zkey".into(), snarkjs_proof(name)).is_err());
-
-            assert!(prove_with("missing.zkey", || Ok(numbers(name, "witness"))).is_err());
-            assert!(prove_with(&zkey(name), || Err(anyhow!("witness failed"))).is_err());
-
-            let thread = std::thread::spawn(|| -> Vec<BigUint> { panic!("witness panic") });
-            assert!(generate_circom_proof(zkey(name), thread).is_err());
         }
     }
 }

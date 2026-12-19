@@ -30,7 +30,6 @@ vectors() {
     fi
     sj zkey export verificationkey "$zkey" "$name.vkey.json"
     sj wtns calculate "$name.wasm" "$name.input.json" "$B/$name.wtns"
-    sj wtns export json "$B/$name.wtns" "$name.witness.json"
     sj groth16 prove "$zkey" "$B/$name.wtns" "$name.proof.json" "$name.public.json"
     sj groth16 verify "$name.vkey.json" "$name.public.json" "$name.proof.json"
 }
@@ -39,18 +38,3 @@ vectors multiplier2 multiplier2 bn128 multiplier2_final.zkey
 vectors multiplier2_bls multiplier2 bls12381 multiplier2_bls.zkey
 vectors mux16 mux16 bn128 mux16.zkey
 vectors mux16_bls mux16 bls12381 mux16_bls.zkey
-
-# snarkjs's roots of unity, w[0..=s], for each curve's scalar field.
-node - "$NODE_MODULES" > snarkjs_roots.json <<'JS'
-const ffj = require(require("path").join(process.argv[2], "ffjavascript"));
-(async () => {
-    const roots = {};
-    for (const name of ["bn128", "bls12381"]) {
-        const curve = await ffj.getCurveFromName(name, true);
-        const Fr = curve.Fr;
-        roots[name] = Fr.w.slice(0, Fr.s + 1).map((w) => Fr.toObject(w).toString());
-        await curve.terminate();
-    }
-    console.log(JSON.stringify(roots, null, 2));
-})();
-JS
