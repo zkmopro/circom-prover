@@ -1,6 +1,10 @@
 mod zkey;
 use ark_ec::pairing::Pairing;
-pub use zkey::{read_proving_key, read_zkey, FieldSerialization, ZkeyHeaderReader};
+#[cfg(test)]
+pub(crate) use zkey::zkey_with_only_verifying_key;
+pub use zkey::{
+    read_proving_key, read_verifying_key, read_zkey, FieldSerialization, ZkeyHeaderReader,
+};
 pub(crate) use zkey::{zkey_curve, Curve};
 
 mod qap;

@@ -14,7 +14,7 @@ use std::{fs::File, thread::JoinHandle};
 
 use super::{
     ark_circom::{
-        read_proving_key, read_zkey, zkey_curve, CircomReduction, Curve, FieldSerialization,
+        read_verifying_key, read_zkey, zkey_curve, CircomReduction, Curve, FieldSerialization,
     },
     CircomProof, PublicInputs,
 };
@@ -60,11 +60,11 @@ pub fn verify_circom_proof(zkey_path: String, proof: CircomProof) -> Result<bool
     let mut reader = std::io::BufReader::new(File::open(&zkey_path)?);
     match curve {
         Curve::Bn254 => {
-            let vk = read_proving_key::<_, Bn254>(&mut reader)?.vk;
+            let vk = read_verifying_key::<_, Bn254>(&mut reader)?;
             verify(vk, proof.proof.try_to_bn254(), proof.pub_inputs)
         }
         Curve::Bls12_381 => {
-            let vk = read_proving_key::<_, Bls12_381>(&mut reader)?.vk;
+            let vk = read_verifying_key::<_, Bls12_381>(&mut reader)?;
             verify(vk, proof.proof.try_to_bls12_381(), proof.pub_inputs)
         }
     }

@@ -1,4 +1,4 @@
-use super::ark_circom::{read_proving_key, zkey_curve, Curve, FieldSerialization};
+use super::ark_circom::{read_verifying_key, zkey_curve, Curve, FieldSerialization};
 use super::circom::{CURVE_BLS12_381, CURVE_BN254, PROTOCOL_GROTH16};
 use super::PublicInputs;
 use crate::CircomProof;
@@ -99,7 +99,7 @@ fn proof_and_inputs_valid(
 /// Builds the snarkjs verification key without `vk_alphabeta_12`, which rapidsnark does not read.
 fn vkey_json<E: Pairing + FieldSerialization>(zkey_path: &str, curve: &str) -> Result<Value> {
     let mut reader = std::io::BufReader::new(std::fs::File::open(zkey_path)?);
-    let vk = read_proving_key::<_, E>(&mut reader)?.vk;
+    let vk = read_verifying_key::<_, E>(&mut reader)?;
     let ic: Vec<Value> = vk.gamma_abc_g1.iter().map(g1_json).collect();
     let n_public = ic
         .len()

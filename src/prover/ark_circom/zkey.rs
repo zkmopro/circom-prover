@@ -2,10 +2,13 @@
 
 //! Parses snarkjs Groth16 zkey files. Sections: header (1), Groth16 header (2), IC (3), coefficients (4), points A, B1, B2, C and H (5 to 9), contributions (10).
 use ark_bls12_381::Bls12_381;
-use ark_ec::pairing::Pairing;
+use ark_ec::{
+    pairing::Pairing,
+    short_weierstrass::{Affine, SWCurveConfig},
+};
 use ark_ff::{BigInteger256, BigInteger384, Field, PrimeField};
 use ark_relations::r1cs::ConstraintMatrices;
-use ark_serialize::{CanonicalDeserialize, SerializationError};
+use ark_serialize::{CanonicalDeserialize, SerializationError, Valid};
 use ark_std::log2;
 use byteorder::{LittleEndian, ReadBytesExt};
 
@@ -94,6 +97,26 @@ impl FieldSerialization for Bn254 {
     }
 }
 
+// Reads a point coordinate, which must be below q. deserialize_field also reads q itself from the header, so the check is here.
+fn bls12_381_coordinate<R: Read>(reader: &mut R) -> IoResult<ark_bls12_381::Fq> {
+    let c = Bls12_381::deserialize_field(reader)?;
+    if c.0 < ark_bls12_381::Fq::MODULUS {
+        Ok(c)
+    } else {
+        Err(SerializationError::InvalidData)
+    }
+}
+
+// Skips the subgroup check, which takes seconds over a whole proving key.
+// The few verifying-key points get the full check in ZVerifyingKey::new and BinFile::ic.
+fn on_curve<C: SWCurveConfig>(p: Affine<C>) -> IoResult<Affine<C>> {
+    if p.is_on_curve() {
+        Ok(p)
+    } else {
+        Err(SerializationError::InvalidData)
+    }
+}
+
 impl FieldSerialization for Bls12_381 {
     type Fr = ark_bls12_381::Fr;
     type Fq = ark_bls12_381::Fq;
@@ -114,19 +137,19 @@ impl FieldSerialization for Bls12_381 {
     }
 
     fn deserialize_field2<R: Read>(reader: &mut R) -> IoResult<Self::Fq2> {
-        let c0 = Self::deserialize_field(reader)?;
-        let c1 = Self::deserialize_field(reader)?;
+        let c0 = bls12_381_coordinate(reader)?;
+        let c1 = bls12_381_coordinate(reader)?;
         Ok(Self::Fq2::new(c0, c1))
     }
 
     fn deserialize_g1<R: Read>(reader: &mut R) -> IoResult<Self::G1Affine> {
-        let x = Self::deserialize_field(reader)?;
-        let y = Self::deserialize_field(reader)?;
+        let x = bls12_381_coordinate(reader)?;
+        let y = bls12_381_coordinate(reader)?;
         let infinity = x.is_zero() && y.is_zero();
         if infinity {
             Ok(Self::G1Affine::identity())
         } else {
-            Ok(Self::G1Affine::new(x, y))
+            on_curve(Self::G1Affine::new_unchecked(x, y))
         }
     }
 
@@ -137,7 +160,7 @@ impl FieldSerialization for Bls12_381 {
         if infinity {
             Ok(Self::G2Affine::identity())
         } else {
-            Ok(Self::G2Affine::new(f1, f2))
+            on_curve(Self::G2Affine::new_unchecked(f1, f2))
         }
     }
 
@@ -171,6 +194,15 @@ pub fn read_proving_key<R: Read + Seek, P: Pairing + FieldSerialization>(
 ) -> IoResult<ProvingKey<P>> {
     let mut binfile = BinFile::<R, P>::new(reader)?;
     binfile.proving_key()
+}
+
+/// Reads only the verifying key (sections 2 and 3). The proving-key sections are not read or checked.
+pub fn read_verifying_key<R: Read + Seek, P: Pairing + FieldSerialization>(
+    reader: &mut R,
+) -> IoResult<VerifyingKey<P>> {
+    let mut binfile = BinFile::<R, P>::new(reader)?;
+    let header = binfile.groth_header()?;
+    binfile.verifying_key(&header)
 }
 
 #[derive(Debug)]
@@ -218,21 +250,13 @@ impl<'a, R: Read + Seek, P: Pairing + FieldSerialization> BinFile<'a, R, P> {
 
     fn proving_key(&mut self) -> IoResult<ProvingKey<P>> {
         let header = self.groth_header()?;
-        let ic = self.ic(header.n_public)?;
+        let vk = self.verifying_key(&header)?;
 
         let a_query = self.a_query(header.n_vars)?;
         let b_g1_query = self.b_g1_query(header.n_vars)?;
         let b_g2_query = self.b_g2_query(header.n_vars)?;
         let l_query = self.l_query(header.n_vars - header.n_public - 1)?;
         let h_query = self.h_query(header.domain_size as usize)?;
-
-        let vk = VerifyingKey::<P> {
-            alpha_g1: header.verifying_key.alpha_g1,
-            beta_g2: header.verifying_key.beta_g2,
-            gamma_g2: header.verifying_key.gamma_g2,
-            delta_g2: header.verifying_key.delta_g2,
-            gamma_abc_g1: ic,
-        };
 
         let pk = ProvingKey::<P> {
             vk,
@@ -248,6 +272,16 @@ impl<'a, R: Read + Seek, P: Pairing + FieldSerialization> BinFile<'a, R, P> {
         Ok(pk)
     }
 
+    fn verifying_key(&mut self, header: &HeaderGroth<P>) -> IoResult<VerifyingKey<P>> {
+        Ok(VerifyingKey {
+            alpha_g1: header.verifying_key.alpha_g1,
+            beta_g2: header.verifying_key.beta_g2,
+            gamma_g2: header.verifying_key.gamma_g2,
+            delta_g2: header.verifying_key.delta_g2,
+            gamma_abc_g1: self.ic(header.n_public)?,
+        })
+    }
+
     fn get_section(&self, id: u32) -> Section {
         self.sections.get(&id).unwrap()[0].clone()
     }
@@ -260,7 +294,9 @@ impl<'a, R: Read + Seek, P: Pairing + FieldSerialization> BinFile<'a, R, P> {
 
     fn ic(&mut self, n_public: usize) -> IoResult<Vec<P::G1Affine>> {
         // IC has one point per public input, plus one for the constant 1.
-        self.g1_section(n_public + 1, 3)
+        let ic = self.g1_section(n_public + 1, 3)?;
+        ic.check()?;
+        Ok(ic)
     }
 
     pub fn matrices(&mut self) -> IoResult<ConstraintMatrices<P::Fr>> {
@@ -361,14 +397,17 @@ impl<F: FieldSerialization> ZVerifyingKey<F> {
         let delta_g1 = F::deserialize_g1(reader)?;
         let delta_g2 = F::deserialize_g2(reader)?;
 
-        Ok(Self {
+        let key = Self {
             alpha_g1,
             beta_g1,
             beta_g2,
             gamma_g2,
             delta_g1,
             delta_g2,
-        })
+        };
+        // Full check: on the curve and in the prime-order subgroup.
+        key.check()?;
+        Ok(key)
     }
 }
 
@@ -560,15 +599,37 @@ impl ZkeyHeaderReader {
     }
 }
 
+/// A zkey in which only the header and verifying-key sections (1 to 3) can be found.
+#[cfg(test)]
+pub(crate) fn zkey_with_only_verifying_key(path: &str) -> Vec<u8> {
+    let mut zkey = std::fs::read(path).unwrap();
+    // The curve does not matter for listing the sections.
+    let sections = BinFile::<_, Bn254>::new(&mut std::io::Cursor::new(&zkey))
+        .unwrap()
+        .sections;
+    for (_, sections) in sections.into_iter().filter(|(id, _)| *id > 3) {
+        for section in sections {
+            // The 4-byte id comes before the 8-byte length.
+            let id = section.position as usize - 12;
+            zkey[id..id + 4].fill(0xff);
+        }
+    }
+    zkey
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ark_bn254;
+    use ark_ec::AffineRepr;
+    use ark_ff::BigInteger;
+    use ark_serialize::CanonicalSerialize;
     use num_bigint::BigUint;
     use num_traits::{One, Zero};
     use serde_json::Value;
     use std::convert::TryFrom;
     use std::fs::File;
+    use std::io::Cursor;
     use std::str::FromStr;
 
     fn fq_from_str(s: &str) -> ark_bn254::Fq {
@@ -716,6 +777,153 @@ mod tests {
         assert_eq!(header.n_public, 2);
         assert_eq!(header.domain_size, 4);
         assert_eq!(header.power, 2);
+    }
+
+    fn raw_fq(f: ark_bls12_381::Fq) -> Vec<u8> {
+        let mut buf = Vec::new();
+        f.0.serialize_uncompressed(&mut buf).unwrap();
+        buf
+    }
+
+    // multiplier2_bls.zkey with `bytes` written at `offset` inside a section.
+    fn patched_bls(section: u32, offset: usize, bytes: &[u8]) -> Cursor<Vec<u8>> {
+        let mut zkey = std::fs::read("./test-vectors/multiplier2_bls.zkey").unwrap();
+        let section = BinFile::<_, Bls12_381>::new(&mut Cursor::new(&zkey))
+            .unwrap()
+            .get_section(section);
+        assert!(offset + bytes.len() <= section.size);
+        let start = section.position as usize + offset;
+        zkey[start..start + bytes.len()].copy_from_slice(bytes);
+        Cursor::new(zkey)
+    }
+
+    fn assert_bls_point_is_invalid(section: u32, offset: usize, point: &[u8]) {
+        let mut zkey = patched_bls(section, offset, point);
+        assert!(
+            matches!(
+                read_proving_key::<_, Bls12_381>(&mut zkey),
+                Err(SerializationError::InvalidData)
+            ),
+            "section {section}, offset {offset}"
+        );
+
+        zkey.set_position(0);
+        let vk = read_verifying_key::<_, Bls12_381>(&mut zkey);
+        if section <= 3 {
+            assert!(
+                matches!(vk, Err(SerializationError::InvalidData)),
+                "verifying key, section {section}, offset {offset}"
+            );
+        } else {
+            assert!(vk.is_ok(), "verifying key, section {section}");
+        }
+    }
+
+    // Section and offset of the verifying-key points. Section 2 starts with 100 bytes of field and circuit sizes.
+    const BLS_VK_G1: [(u32, usize); 5] = [(2, 100), (2, 196), (2, 676), (3, 0), (3, 192)]; // alpha, beta, delta, first and last IC
+    const BLS_VK_G2: [(u32, usize); 3] = [(2, 292), (2, 484), (2, 772)]; // beta, gamma, delta
+
+    #[test]
+    fn bls_off_curve_points_are_errors() {
+        // (0, 1) is on neither curve.
+        let zero = raw_fq(ark_bls12_381::Fq::zero());
+        let one = raw_fq(ark_bls12_381::Fq::one());
+        let g1 = [&zero[..], &one].concat();
+        let g2 = [&zero[..], &zero, &one, &zero].concat();
+
+        for (section, offset) in BLS_VK_G1
+            .into_iter()
+            .chain([(5, 0), (6, 0), (8, 0), (9, 0)])
+        {
+            assert_bls_point_is_invalid(section, offset, &g1);
+        }
+        for (section, offset) in BLS_VK_G2.into_iter().chain([(7, 0)]) {
+            assert_bls_point_is_invalid(section, offset, &g2);
+        }
+    }
+
+    #[test]
+    fn bls_unreduced_coordinates_are_errors() {
+        let plus_q = |f: ark_bls12_381::Fq| {
+            let mut n = f.0;
+            assert!(!n.add_with_carry(&ark_bls12_381::Fq::MODULUS));
+            raw_fq(ark_bls12_381::Fq::new_unchecked(n))
+        };
+
+        // (0, 2) is on the curve, here with x written as q.
+        let g1 = [plus_q(0u64.into()), raw_fq(2u64.into())].concat();
+        assert_bls_point_is_invalid(5, 0, &g1);
+
+        let g = ark_bls12_381::G2Affine::generator();
+        let g2 = [
+            plus_q(g.x.c0),
+            raw_fq(g.x.c1),
+            raw_fq(g.y.c0),
+            raw_fq(g.y.c1),
+        ]
+        .concat();
+        assert_bls_point_is_invalid(7, 0, &g2);
+    }
+
+    #[test]
+    fn bls_off_subgroup_points_are_errors_in_the_verifying_key() {
+        let g1 = (1u64..)
+            .filter_map(|x| ark_bls12_381::G1Affine::get_point_from_x_unchecked(x.into(), false))
+            .find(|p| !p.is_in_correct_subgroup_assuming_on_curve())
+            .unwrap();
+        let g2 = (1u64..)
+            .filter_map(|x| {
+                let x = ark_bls12_381::Fq2::new(x.into(), ark_bls12_381::Fq::one());
+                ark_bls12_381::G2Affine::get_point_from_x_unchecked(x, false)
+            })
+            .find(|p| !p.is_in_correct_subgroup_assuming_on_curve())
+            .unwrap();
+        let g1 = [g1.x, g1.y].map(raw_fq).concat();
+        let g2 = [g2.x.c0, g2.x.c1, g2.y.c0, g2.y.c1].map(raw_fq).concat();
+
+        for (section, offset) in BLS_VK_G1 {
+            assert_bls_point_is_invalid(section, offset, &g1);
+        }
+        for (section, offset) in BLS_VK_G2 {
+            assert_bls_point_is_invalid(section, offset, &g2);
+        }
+
+        // Proving-key points are only checked to be on the curve.
+        assert!(read_proving_key::<_, Bls12_381>(&mut patched_bls(5, 0, &g1)).is_ok());
+        assert!(read_proving_key::<_, Bls12_381>(&mut patched_bls(7, 0, &g2)).is_ok());
+    }
+
+    #[test]
+    fn bn254_verifying_key_points_are_checked() {
+        let path = "./test-vectors/multiplier2_final.zkey";
+        let good = std::fs::read(path).unwrap();
+        let mut binfile = Cursor::new(&good);
+        let binfile = BinFile::<_, Bn254>::new(&mut binfile).unwrap();
+        // alpha follows 84 bytes of field and circuit sizes in section 2; section 3 starts with the first IC point.
+        for offset in [
+            binfile.get_section(2).position + 84,
+            binfile.get_section(3).position,
+        ] {
+            // With x set to 0 and y kept, the point is off the curve.
+            let mut zkey = good.clone();
+            let offset = offset as usize;
+            zkey[offset..offset + 32].fill(0);
+            assert!(matches!(
+                read_verifying_key::<_, Bn254>(&mut Cursor::new(zkey)),
+                Err(SerializationError::InvalidData)
+            ));
+        }
+    }
+
+    #[test]
+    fn verifying_key_is_the_one_in_the_proving_key() {
+        fn check<P: Pairing + FieldSerialization>(path: &str) {
+            let pk = read_proving_key::<_, P>(&mut File::open(path).unwrap()).unwrap();
+            let vk = read_verifying_key::<_, P>(&mut File::open(path).unwrap()).unwrap();
+            assert_eq!(vk, pk.vk, "{path}");
+        }
+        check::<Bn254>("./test-vectors/multiplier2_final.zkey");
+        check::<Bls12_381>("./test-vectors/multiplier2_bls.zkey");
     }
 
     #[test]

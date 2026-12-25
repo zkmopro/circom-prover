@@ -70,6 +70,47 @@ mod tests {
             "21888242871839275222246405745257275088548364400416034343698204186575808495616";
         assert_eq!(parse(r_minus_one).unwrap().0[0].to_string(), r_minus_one);
     }
+
+    #[test]
+    fn verify_reads_only_the_verifying_key() {
+        let libs = [
+            #[cfg(feature = "arkworks")]
+            ProofLib::Arkworks,
+            #[cfg(feature = "rapidsnark")]
+            ProofLib::Rapidsnark,
+        ];
+        for (name, zkey) in [
+            ("multiplier2", "multiplier2_final"),
+            ("multiplier2_bls", "multiplier2_bls"),
+        ] {
+            let read = |file: String| std::fs::read_to_string(file).unwrap();
+            let proof = read(format!("./test-vectors/{name}.proof.json"));
+            let public = read(format!("./test-vectors/{name}.public.json"));
+            let public: Vec<String> = serde_json::from_str(&public).unwrap();
+            let good = CircomProof {
+                proof: Proof::from_snarkjs_json(&proof).unwrap(),
+                pub_inputs: PublicInputs::parse_decimal(&public).unwrap(),
+            };
+            let mut bad = good.clone();
+            bad.pub_inputs.0[0] += 1u32;
+
+            let zkey = format!("./test-vectors/{zkey}.zkey");
+            let file = format!("circom-prover-{}-{name}.zkey", std::process::id());
+            let path = std::env::temp_dir().join(file);
+            std::fs::write(&path, ark_circom::zkey_with_only_verifying_key(&zkey)).unwrap();
+            let results = libs.map(|lib| {
+                let check = |proof: &CircomProof| {
+                    verify(lib, path.to_str().unwrap().to_string(), proof.clone())
+                };
+                (check(&good), check(&bad))
+            });
+            std::fs::remove_file(&path).unwrap();
+            for (lib, (good_result, bad_result)) in libs.iter().zip(results) {
+                assert!(good_result.unwrap(), "{name}: {lib:?}");
+                assert!(!bad_result.unwrap(), "{name}: {lib:?}, wrong public input");
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
